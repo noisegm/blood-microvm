@@ -1221,25 +1221,19 @@ priv fn held_here(dir: str) -> str needs { Stay } {
     ""
 }
 
-/// Puts a machine away ready to be taken. On Linux the QEMU state file moves
-/// with the disk; on a Mac the memory stays and the machine cold-boots.
-priv fn put_away(s: Server, id: str) -> Folder needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
+/// Transfer the keeper's own checkpoint, including its machine identifier.
+/// A disk-only pause is portable only when the caller explicitly chose it.
+priv fn put_away(id: str) -> Folder needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let dir = folder_for("machines", id)?
     let why = held_here(dir)
     if !why.is_empty() { fail Wrong { status: 409u16, why: "$id cannot move: $why" } }
     hydrate_paused_disk(dir)?
     let running = doing(id) is .Some(_)
-    if host_is_linux() {
-        if running { pause(id)? }
-        // The receiver opens "state" directly. Do not duplicate a multi-GB
-        // snapshot into a second file or silently lose a running guest.
-        if running && !there(std.path.join(dir, "state")) {
-            fail Wrong { status: 409u16, why: "$id has no saved memory for migration" }
-        }
-    } else {
-        // One paused with its memory goes on once, to write its disk out.
-        if !running && there(std.path.join(dir, "state")) { go_on(id, s.me)? }
-        if doing(id) is .Some(_) { pause_disk(id, s.me)? }
+    if running { pause(id)? }
+    // Never wake a paused guest merely to export it. In particular, a VZ
+    // checkpoint must not be converted to a cold boot when changing nodes.
+    if running && !there(std.path.join(dir, "state")) {
+        fail Wrong { status: 409u16, why: "$id has no saved memory for migration" }
     }
     std.sys.Fs.write_atomic(std.path.join(dir, "moving"), std.bytes.of_str(if running { "running" } else { "paused" }))?
     Folder { names: files_of(dir, "machines"), running, home: main_home(), team: current_team() }
@@ -1444,7 +1438,7 @@ priv fn node_api(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply nee
     if r.method != "POST" || seg.len() != 4u64 { fail missing("there is no such address") }
     let id = seg[3].clone()
     match what {
-        "export" => return json_reply(200u16, put_away(s, id)?),
+        "export" => return json_reply(200u16, put_away(id)?),
         "adopt" => adopt(s, id, r.param("from"))?,
         "back" => {
             let dir = folder_for("machines", id)?

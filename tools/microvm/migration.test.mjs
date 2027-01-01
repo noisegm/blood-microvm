@@ -25,7 +25,7 @@ async function addresses() {
   }
 }
 
-test("a failed restore preserves the source and a retry moves its writes", { skip }, async (t) => {
+test("a failed restore, retry and paused return preserve guest RAM and disk", { skip }, async (t) => {
   const a = box(t), b = box(t);
   const secret = join(a.top, "secret");
   writeFileSync(secret, randomBytes(24).toString("hex"), { mode: 0o600 });
@@ -38,6 +38,12 @@ test("a failed restore preserves the source and a retry moves its writes", { ski
   image(a, "minimal");
   a.ok("start", "sample", "--image", "minimal", "--bare");
   a.ok("exec", "sample", "--root", "--", "/probe", "write", "/saved");
+  // A cold boot can preserve /saved but will generate a different boot ID.
+  const bootID = (node) => node.ok("exec", "sample", "--root", "--",
+    "/probe", "read", "/proc/sys/kernel/random/boot_id").trim();
+  a.ok("exec", "sample", "--root", "--", "/probe", "write", "/tmp/in-memory");
+  const original = bootID(a);
+  assert.match(original, /^[0-9a-f-]{36}$/);
   const servers = await Promise.all([a, b].map((node, i) => server(node, [
     "--port=0", "--cluster-listen=" + members[i], "--cluster-advertise=" + members[i],
     "--join=" + members.join(","), "--cluster-secret-file=" + secret,
@@ -59,18 +65,25 @@ test("a failed restore preserves the source and a retry moves its writes", { ski
   assert.ok(!existsSync(join(machine(a), "moving")));
   assert.ok(!existsSync(machine(b)));
   assert.equal(a.list().find((m) => m.name === "sample")?.state, "running");
-  const read = (node) => node.ok("exec", "sample", "--root", "--", "/probe", "read", "/saved");
+  const read = (node, path = "/saved") =>
+    node.ok("exec", "sample", "--root", "--", "/probe", "read", path);
+  const checkMemory = (node, step) => {
+    assert.equal(bootID(node), original, step);
+    assert.equal(read(node, "/tmp/in-memory"), "from the guest\n", step);
+  };
   assert.equal(read(a), "from the guest\n");
+  checkMemory(a, "rollback must resume the source");
   copyFileSync(KERNEL, b.env.MICROVM_KERNEL);
   const retry = await move();
   assert.equal(retry.status, 200, retry.text);
   assert.equal(retry.json.nodeID, "n1");
   assert.equal(retry.json.state, "running");
   assert.equal(read(b), "from the guest\n");
+  checkMemory(b, "running migration must preserve RAM");
   await until(() => !existsSync(machine(a)));
 
   // Moving a paused sandbox, including to itself, must not start it.
-  b.ok("pause", "sample", "--disk-only");
+  b.ok("pause", "sample");
   for (const nodeID of ["n1", "n0"]) {
     const paused = await source.want(200, "POST", "/admin/sandboxes/sample/migrate",
       { nodeID }, source.admin);
@@ -79,5 +92,17 @@ test("a failed restore preserves the source and a retry moves its writes", { ski
   }
   assert.equal(a.list().find((m) => m.name === "sample")?.state, "paused");
   assert.equal(read(a), "from the guest\n");
+  checkMemory(a, "paused migration must preserve RAM");
   await until(() => !existsSync(machine(b)));
+
+  // A deliberate disk-only pause still transfers without a checkpoint.
+  a.ok("pause", "sample", "--disk-only");
+  const cold = await move();
+  assert.equal(cold.status, 200, cold.text);
+  assert.equal(cold.json.state, "paused");
+  assert.ok(existsSync(join(machine(b), "cold")));
+  assert.equal(read(b), "from the guest\n");
+  assert.notEqual(bootID(b), original);
+  assert.equal(b.vm("exec", "sample", "--root", "--", "/probe", "read", "/tmp/in-memory").code, 1);
+  await until(() => !existsSync(machine(a)));
 });

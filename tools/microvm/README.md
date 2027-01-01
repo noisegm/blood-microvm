@@ -695,9 +695,10 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   offer less than the host has. A node that lacks the image copies it from one
   that has it, without the parts that are zero.
 - `GET /nodes` lists the members; `POST /nodes/NAME {"status":"draining"}` moves
-  its sandboxes elsewhere. **Memory does not move**, as Apple's framework has no
-  way to: a moved sandbox starts again from its disk, so its processes end. A
-  paused one stays paused. One with a shared folder, a volume of the host or no
+  its sandboxes elsewhere. A running guest moves with its saved memory and
+  resumes before ownership changes. A paused guest stays paused. Only a
+  disk-only pause requires a fresh boot. Use compatible hosts, the same
+  sealing key and an independent backup. One with a shared folder, a volume of the host or no
   disk of its own stays.
 - A node that is not heard for some seconds has its sandboxes given up (the
   event's reason is `orphaned`), and ends them when it returns.
@@ -926,7 +927,7 @@ to the server's mount namespace. Set `MV_SDK_PREINSTALLED=1` after installing
 ## Not carried over
 
 On a Mac, copying a running machine's memory lazily, sharing equal
-memory, moving a machine's memory to another Mac and NVIDIA cards have no
+memory and NVIDIA cards have no
 counterpart. `tools/parity` lists every feature.
 
 ## Tests
@@ -951,8 +952,9 @@ On Apple Silicon run the Mac tests with
 
 The migration regression uses two loopback members on Apple Silicon.
 It intentionally omits the destination kernel, checks that the source is
-running with the guest's written file, then retries with the kernel in
-place. Finally it moves the paused guest back and reads the file again.
+running, then retries with the kernel in place and moves the paused guest back.
+The boot ID, a tmpfs file and a disk write must all survive. A final disk-only
+move must retain only the disk write. Testing on two physical Macs remains open.
 Run it with `node --test migration.test.mjs` after the build.
 
 They start real machines. Those with disks need `mke2fs`, as images do:
