@@ -620,7 +620,7 @@ priv fn folder_here(id: str) -> Option<str> needs { Stay } {
 priv fn elsewhere(s: Server, id: str) -> Option<Member> needs { Serving } fails { Wrong } {
     if !good_name(id) { return .None }
     if folder_here(id) is .Some(dir) {
-        if there(std.path.join(dir, "moving")) { fail Wrong { status: 503u16, why: "$id is moving to another node; ask again shortly" } }
+        if there(std.path.join(dir, "moving")) || there(std.path.join(dir, "incoming")) { fail Wrong { status: 503u16, why: "$id is moving to another node; ask again shortly" } }
         return .None
     }
     let owner = store_get("sbx/$id")? ?? return .None
@@ -935,8 +935,8 @@ priv fn cluster_admin(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Opti
 priv fn move_sandbox(s: Server, id: str, wanted: str) -> Moved needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let st = cluster_now()?
     let owner = store_get("sbx/$id")? ?? fail unknown(id)
+    let about = list_of(s, member_named(st, owner) ?? fail missing("there is no node $owner"), "machines", id)?
     let to = if wanted.is_empty() {
-        let about = list_of(s, member_named(st, owner) ?? fail missing("there is no node $owner"), "machines", id)?
         node_for(st, "", about.cpus, about.memory, false, not_for(st, owner))?
     } else {
         member_named(st, wanted) ?? fail missing("there is no node $wanted")
@@ -948,7 +948,8 @@ priv fn move_sandbox(s: Server, id: str, wanted: str) -> Moved needs { Serving }
             if status != 204u16 { fail Wrong { status, why: text.clone() } }
         }
     }
-    Moved { sandboxID: id.clone(), nodeID: to.id.clone(), state: "running" }
+    let paused = about.names.contains("state") || about.names.contains("cold")
+    Moved { sandboxID: id.clone(), nodeID: to.id.clone(), state: if paused { "paused" } else { "running" } }
 }
 
 // Nodes ------------------------------------------------------------------------------
@@ -1258,6 +1259,25 @@ priv fn enter_holder(id: str) -> bool needs { std.sys.Fs, std.sys.Env, Door } {
 // which lapses when the one that takes it is gone.
 priv const MOVE_MS: u64 = 20_000u64
 
+// A cold boot can wait up to six minutes for the firmware and guest.
+// Keep the source paused during that wait, including when no files are flowing.
+priv const RESTORE_MS: u64 = 420_000u64
+
+priv fn move_claim(id: str, node: str, from: str, route: Answer) -> Cmd fails { Wrong } {
+    if !route.found || route.value != from {
+        fail Wrong { status: 409u16, why: "$from no longer owns $id" }
+    }
+    Cmd { op: "set", key: "sbx/$id", mode: "rev", rev: route.rev, value: node.clone() }
+}
+
+test "a move only replaces the source route at the observed revision" {
+    let route = Answer { found: true, value: "a", rev: 7u64 }
+    let chosen = try move_claim("box", "b", "a", route)
+    assert(chosen is .Ok(cmd) && cmd.mode == "rev" && cmd.key == "sbx/box" && cmd.rev == 7u64 && cmd.value == "b")
+    assert((try move_claim("box", "b", "c", route)) is .Err(_))
+    assert((try move_claim("box", "b", "a", Answer {})) is .Err(_))
+}
+
 /// Takes a sandbox over from another member.
 priv fn adopt(s: Server, id: str, from: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let st = cluster_now()?
@@ -1271,6 +1291,7 @@ priv fn adopt(s: Server, id: str, from: str) needs { Serving } fails { Wrong, Re
     let note = "${s.node_id} $from"
     if !store(Cmd { op: "set", key: "move/$id", value: note.clone(), ttl_ms: MOVE_MS, mode: "nx" })?.ok { fail Wrong { status: 409u16, why: "$id is being moved already" } }
     defer { try { store_del("move/$id")? } catch { Wrong { why, .. } => log_line(main_home(), "error", why) } }
+    let transfer = move_claim(id, s.node_id, from, store(Cmd { op: "get", key: "sbx/$id" })?)?
     let (status, text) = ask_peer(s, m, "POST", "/node/v1/export/$id", "", [], [])?
     let made = try std.json.decode<Folder>(text)
     let folder = match made { .Ok(f) if status == 200u16 => f.clone(), _ => fail Wrong { status: 409u16, why: text.clone() } }
@@ -1279,11 +1300,19 @@ priv fn adopt(s: Server, id: str, from: str) needs { Serving } fails { Wrong, Re
     defer { enter("") }
     let to = named(machines(), id)?
     let part = std.path.join(machines(), ".incoming-$id")
-    let moved = false
-    // On any failure the source goes on with it as before.
+    let installed = false
+    let claiming = false
+    // Before the route write, the source remains authoritative. A lost
+    // reply to that write must be resolved by settle_moves, not rolled back.
     defer {
-        if !moved {
+        if !claiming {
             let _ = try std.sys.Fs.remove_tree(part)
+            if installed {
+                try { discard_incoming(id, to)? } catch {
+                    Refused { why } => log_line(main_home(), "error", why),
+                    std.sys.IoError { kind, path } => log_line(main_home(), "error", "$path: ${kind.message()}"),
+                }
+            }
             try { let _ = ask_peer(s, m, "POST", "/node/v1/back/$id", if folder.running { "running=1" } else { "" }, [], [])? } catch { Wrong { why, .. } => log_line(main_home(), "error", why) }
         }
     }
@@ -1294,18 +1323,33 @@ priv fn adopt(s: Server, id: str, from: str) needs { Serving } fails { Wrong, Re
     for name in folder.names { if name != "moving" { came += pull_file(s, m, "machines", id, name, std.path.join(part, name), note)? } }
     // Its server may have been given up while the files came.
     if store_get("orphaned/$id")? is .Some(_) { fail Wrong { status: 409u16, why: "$id was given up with its node $from" } }
+    if kind_in(part) is .None || !there(std.path.join(part, "disk")) ||
+        !(there(std.path.join(part, "cold")) || there(std.path.join(part, "state"))) {
+        fail Wrong { status: 409u16, why: "$id has no complete disk and saved machine record" }
+    }
     // Paths into the other host's folder point into this one's.
     let about = std.path.join(part, "about.json")
     let was = std.sys.Fs.read_text(about) ?? ""
     std.sys.Fs.write_atomic(about, std.bytes.of_str(std.text.replace(was, "${folder.home}/", "${main_home()}/")))?
     // Kept until the cluster knows that it is here.
     std.sys.Fs.write_atomic(std.path.join(part, "incoming"), std.bytes.of_str(from))?
+    let lease = store(Cmd { op: "get", key: "move/$id" })?
+    if !lease.found || lease.value != note ||
+        !store(Cmd { op: "set", key: "move/$id", value: note.clone(), mode: "rev", rev: lease.rev, ttl_ms: RESTORE_MS })?.ok {
+        fail Wrong { status: 409u16, why: "the move of $id expired during transfer" }
+    }
     std.sys.Fs.rename(part, to)?
-    moved = true
+    installed = true
     log_line(main_home(), "info", "sandbox $id came from $from: $came bytes of files")
-    claim(s, st, id)?
-    std.sys.Fs.remove(std.path.join(to, "incoming"))?
+    // The keeper listens only after the guest has answered READY. Paused
+    // guests stay paused and retain their saved state.
     if folder.running { go_on(id, s.me)? }
+    std.sys.Fs.write_atomic(std.path.join(to, "routed"), std.bytes.of_str(st.cluster))?
+    claiming = true
+    if !store(transfer)?.ok {
+        fail Wrong { status: 409u16, why: "ownership of $id changed during the move" }
+    }
+    std.sys.Fs.remove(std.path.join(to, "incoming"))?
     let _ = ask_peer(s, m, "POST", "/node/v1/drop/$id", "", [], [])?
 }
 
@@ -1325,12 +1369,12 @@ priv fn settle_moves(s: Server) needs { Serving } fails { Wrong, Refused, std.sy
             std.sys.Fs.remove_tree(dir)?
         } else if coming {
             // A copy that the cluster was never told of is not the sandbox.
-            if ours { std.sys.Fs.remove(std.path.join(dir, "incoming"))? } else { std.sys.Fs.remove_tree(dir)? }
+            if ours { std.sys.Fs.remove(std.path.join(dir, "incoming"))? } else { discard_incoming(id, dir)? }
         } else if ours {
             let running = (std.sys.Fs.read_text(std.path.join(dir, "moving")) ?? "") == "running"
+            if running { go_on(id, s.me)? }
             std.sys.Fs.remove(std.path.join(dir, "moving"))?
             log_line(main_home(), "info", "sandbox $id stays: its move was not finished")
-            if running { go_on(id, s.me)? }
         } else if owner is .Some(_) {
             std.sys.Fs.remove_tree(dir)?
         } else if store_get("orphaned/$id")? is .Some(_) {
@@ -1404,13 +1448,18 @@ priv fn node_api(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply nee
         "adopt" => adopt(s, id, r.param("from"))?,
         "back" => {
             let dir = folder_for("machines", id)?
-            let _ = try std.sys.Fs.remove(std.path.join(dir, "moving"))
-            if !r.param("running").is_empty() { go_on(id, s.me)? }
+            if there(std.path.join(dir, "moving")) && store_get("sbx/$id")? == .Some(s.node_id.clone()) {
+                if !r.param("running").is_empty() { go_on(id, s.me)? }
+                std.sys.Fs.remove(std.path.join(dir, "moving"))?
+            }
         },
         "drop" => {
             let dir = folder_for("machines", id)?
             // It lives on elsewhere: no event says that it ended.
-            if there(std.path.join(dir, "moving")) { std.sys.Fs.remove_tree(dir)? }
+            if there(std.path.join(dir, "moving")) {
+                let owner = store_get("sbx/$id")?
+                if owner is .Some(node) && node != s.node_id { std.sys.Fs.remove_tree(dir)? }
+            }
         },
         _ => fail missing("there is no such address"),
     }

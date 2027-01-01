@@ -725,8 +725,11 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   the last fifty changes of the members, and `POST /admin/sandboxes/ID/migrate
   {"nodeID":"…"}`, which moves one as draining does, to the named server or to
   one with room. The receiver checks the source architecture and refuses
-  driver-only destinations before export. A Linux move can still lose the
-  source copy if the receiver claims ownership and then fails to restore.
+  driver-only destinations before export. When moving a running guest,
+  the receiver waits for guest readiness before changing the route. If
+  restore fails, the source owns the guest and tries to resume it. A
+  paused guest moves without starting. If the route write cannot be
+  confirmed, recovery looks up the owner before discarding either copy.
   Keep an independent backup and test with disposable guests.
 - Members' messages are signed with the secret, and requests between servers
   carry a proof made from it, but nothing is encrypted: use a private network or
@@ -945,6 +948,12 @@ full Linux suite for a disposable machine.
 On Apple Silicon run the Mac tests with
 
     ./build.sh && MICROVM_KERNEL=... node --test *.test.mjs
+
+The migration regression uses two loopback members on Apple Silicon.
+It intentionally omits the destination kernel, checks that the source is
+running with the guest's written file, then retries with the kernel in
+place. Finally it moves the paused guest back and reads the file again.
+Run it with `node --test migration.test.mjs` after the build.
 
 They start real machines. Those with disks need `mke2fs`, as images do:
 `brew install e2fsprogs`. `standin/mac.sh` runs the official E2B client against

@@ -62,7 +62,8 @@ export async function until(what, ms = 30_000) {
 export function image(b, name) {
   const context = b.folder(`ctx-${name}`);
   writeFileSync(join(context, "Dockerfile"), "FROM scratch\nCOPY probe /probe\nCOPY note /note\n");
-  b.ok("build", context, "--as", name);
+  // This local COPY fixture needs no VM network. Image tests exercise both network modes.
+  b.ok("build", context, "--as", name, "--network", "none");
 }
 
 /** Starts the server of a home on a free port, and asks it things with its key. */

@@ -351,6 +351,16 @@ pub fn snapshot_over(name: str, as_name: str, me: str) needs { Stay } fails { Re
     drop_own("snapshot", new)?
 }
 
+/// Discard only the receiver's provisional copy, including a keeper that
+/// started before the route write failed. Leave the source route alone.
+pub fn discard_incoming(name: str, dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
+    if !there(std.path.join(dir, "incoming")) { fail Refused { why: "$name is not an incoming copy" } }
+    let held = machine_lock(dir)?
+    defer { let _ = try std.sys.Fs.close(move held) }
+    if call(keeper_socket(dir)) is .Some(line) { request(line, DROP, [])? }
+    if there(dir) { std.sys.Fs.remove_tree(dir)? }
+}
+
 /// Throws a machine away, whether it runs or not.
 pub fn stop(name: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let dir = named(machines(), name)?
