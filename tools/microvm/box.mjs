@@ -42,7 +42,8 @@ export function box(t) {
   t.after(async () => {
     for (const end of clean) await end();
     for (const m of list()) if (m.state !== "snapshot") vm("stop", m.name);
-    rmSync(top, { recursive: true, force: true });
+    // A server that was just killed may still be leaving a file behind.
+    rmSync(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
   return { top, home, env, folder, vm, ok, probe, list, clean };
 }

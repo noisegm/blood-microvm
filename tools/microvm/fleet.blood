@@ -71,9 +71,11 @@ fn in_use() -> (u64, u64, u64) needs { Stay, Door } {
     let memory = 0u64
     for team in team_ids() {
         enter(team)
-        for l in listed() {
-            if l.state != "running" { continue }
-            let k = kind_in(std.path.join(machines(), l.name)) ?? continue
+        for e in std.sys.Fs.list(machines()) ?? [] {
+            // A member of a cluster looks here between two heartbeats, so it
+            // waits for no keeper: one that saves a machine is busy for seconds.
+            if !good_name(e.name) || !runs(e.name) { continue }
+            let k = kind_in(std.path.join(machines(), e.name)) ?? continue
             n += 1u64
             cpus += k.cpus.to_u64()
             memory += k.memory

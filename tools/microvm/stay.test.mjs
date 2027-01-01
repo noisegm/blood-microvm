@@ -200,6 +200,152 @@ test("a machine that is reading its folder can be saved and goes on", (t) => {
   assert.equal(b.probe("two", "read", "/work/note"), "w\n");
 });
 
+test("output on its way when a machine is saved neither stops it from going on nor is lost", (t) => {
+  const b = box(t);
+  b.ok("start", "one", "--dir", b.folder("w"));
+  assert.equal(b.ok("exec", "one", "--detach", "--", "/work/probe", "lines"), "1\n");
+  for (let i = 0; i < 12; i++) {
+    b.ok("pause", "one");
+    b.ok("resume", "one");
+    if (i === 3) b.ok("snapshot", "one", "mid");
+  }
+  b.ok("start", "two", "--from", "mid");
+  const due = Array.from({ length: 20_000 }, (_, i) => `${i}`.padStart(10, "0")).join("\n") + "\n";
+  const said = b.vm("logs", "one", "1", "--follow");
+  assert.equal(said.code, 0, `${said.err}${said.out.slice(-400)}`);
+  assert.ok(said.out === due, `${said.out.length} bytes`);
+  // A copy has what came after the snapshot; before that is the log of the other.
+  const copy = b.vm("logs", "two", "1", "--follow");
+  assert.equal(copy.code, 0, `${copy.err}${copy.out.slice(-400)}`);
+  const later = copy.out.replace(/^\0+/, "");
+  assert.ok(later.length > 1000 && due.endsWith(later), `${later.length} bytes`);
+});
+
+test("a command that has only just been started goes on when the machine is saved", (t) => {
+  const b = box(t);
+  b.ok("start", "one", "--dir", b.folder("w"));
+  for (let i = 0; i < 12; i++) {
+    const id = b.ok("exec", "one", "--detach", "--", "/work/probe", "number").trim();
+    b.ok("pause", "one");
+    b.ok("resume", "one");
+    const said = b.vm("logs", "one", id, "--follow");
+    assert.deepEqual([said.code, said.out, said.err], [0, "1\n", ""], `round ${i}`);
+  }
+});
+
+test("input on its way to a machine when it is saved does not stop it from going on", async (t) => {
+  const b = box(t);
+  b.ok("start", "one", "--dir", b.folder("w"));
+  b.ok("exec", "one", "--detach", "--", "/work/probe", "echo");
+  const door = spawn(BIN, ["forward", "one", "3000", "--as", "0"], { env: b.env });
+  t.after(() => door.kill());
+  const said = await new Promise((done) => door.stderr.once("data", (d) => done(d.toString())));
+  const port = Number(/localhost:(\d+)/.exec(said)[1]);
+  // Another program, as the calls below hold this one up.
+  const upload = `
+    const piece = Buffer.alloc(65536, "x");
+    const go = (reads) => {
+      const s = require("net").connect(${port}, "127.0.0.1");
+      const more = () => { while (s.write(piece)); };
+      s.on("connect", more).on("drain", more).on("error", () => {});
+      if (reads) s.on("data", (d) => process.stdout.write(d));
+      s.on("close", () => setTimeout(go, 20, reads));
+    };
+    // The second never takes what comes back, so the guest is told to hold it.
+    go(true);
+    go(false);`;
+  const sender = spawn(process.execPath, ["-e", upload], { stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => sender.kill());
+  let heard = 0;
+  sender.stdout.on("data", (d) => (heard += d.length));
+  for (let i = 0; i < 8; i++) {
+    const before = heard;
+    for (let k = 0; k < 400 && heard - before < 1_000_000; k++) await pause(25);
+    assert.ok(heard - before >= 1_000_000, `round ${i}: nothing is under way`);
+    b.ok("pause", "one");
+    b.ok("resume", "one");
+    assert.equal(b.probe("one", "words", "still"), "still\n");
+  }
+  sender.kill();
+  door.kill();
+  // No line that a pause ended is left behind: only the server runs.
+  for (let k = 0; k < 100 && b.list()[0].commands !== 1; k++) await pause(100);
+  assert.equal(b.list()[0].commands, 1);
+});
+
+test("a machine is saved and goes on though one that it talks to takes nothing", async (t) => {
+  const b = box(t);
+  b.ok("start", "one", "--dir", b.folder("w"));
+  b.ok("exec", "one", "--detach", "--", "/work/probe", "echo");
+  const door = spawn(BIN, ["forward", "one", "3000", "--as", "0"], { env: b.env });
+  t.after(() => door.kill());
+  const told = await new Promise((done) => door.stderr.once("data", (d) => done(d.toString())));
+  const port = Number(/localhost:(\d+)/.exec(told)[1]);
+  // The program listens a little after it was started.
+  let deaf;
+  for (let k = 0, heard; !heard && k < 100; k++) {
+    deaf?.destroy();
+    deaf = connect(port, "127.0.0.1").on("error", () => {});
+    deaf.write("a");
+    heard = await new Promise((done) => deaf.once("data", () => done(true)).once("close", () => done(false)));
+    if (!heard) await pause(50);
+  }
+  t.after(() => deaf.destroy());
+  deaf.pause();
+  const piece = Buffer.alloc(65536, "x");
+  // Until nothing more is taken, so that all on the way back is full too.
+  for (let still = 0, sent = -1; still < 20; await pause(50)) {
+    while (deaf.write(piece));
+    still = deaf.bytesWritten - deaf.writableLength === sent ? still + 1 : 0;
+    sent = deaf.bytesWritten - deaf.writableLength;
+  }
+  assert.ok(!deaf.destroyed && deaf.writableLength > 0);
+  b.ok("pause", "one");
+  b.ok("resume", "one");
+  assert.equal(b.probe("one", "words", "still"), "still\n");
+  // Nor does it hold up another that comes the same way.
+  const other = connect(port, "127.0.0.1").on("error", () => {});
+  t.after(() => other.destroy());
+  other.write("b");
+  assert.equal(await new Promise((done) => other.once("data", (d) => done(d.toString())).once("close", () => done("closed"))), "B");
+  // The one that kept the line for it goes now, and takes nothing of the other.
+  deaf.destroy();
+  door.kill();
+  await pause(1500);
+  assert.equal(b.probe("one", "words", "beside"), "beside\n");
+  b.ok("pause", "one");
+});
+
+test("the server of a remote disk makes way for the next one when its socket is removed", async (t) => {
+  const b = box(t);
+  const dir = b.folder("m");
+  writeFileSync(join(dir, "disk"), "");
+  // Two parts that are still in the store. Nothing asks for them here.
+  writeFileSync(join(dir, "lazy.json"), JSON.stringify({ key: "none", size: 8388608, at: [1, 4194305] }));
+  const env = {
+    ...b.env,
+    MICROVM_STORE: "s3://fixture/none",
+    MICROVM_LAZY_FILL: "0",
+    AWS_ACCESS_KEY_ID: "fixture",
+    AWS_SECRET_ACCESS_KEY: "fixture",
+    AWS_REGION: "us-east-1",
+  };
+  const at = join(dir, "nbd");
+  const serve = async () => {
+    const one = spawn(BIN, ["disk-server", dir], { env, stdio: "ignore" });
+    t.after(() => one.kill());
+    for (let k = 0; k < 100 && !existsSync(at); k++) await pause(50);
+    assert.ok(existsSync(at));
+    return one;
+  };
+  const first = await serve();
+  rmSync(at);
+  const second = await serve();
+  if (first.exitCode === null) await new Promise((done) => first.once("exit", done));
+  assert.equal(first.exitCode, 0);
+  assert.equal(second.exitCode, null);
+});
+
 test("several commands run at once; one stops when its time is up or nobody waits for it", async (t) => {
   const b = box(t);
   b.ok("start", "one", "--dir", b.folder("w"));

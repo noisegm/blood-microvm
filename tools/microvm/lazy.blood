@@ -364,7 +364,8 @@ priv fn fill_one(mut r: Remote, mut settled: bool) needs { Stay } fails { Refuse
 }
 
 /// `microvm disk-server DIR`: serves the disk of the machine in DIR on the socket
-/// DIR/nbd, one client at a time, until the program that started it ends.
+/// DIR/nbd, one client at a time, until the program that started it ends or
+/// removes that socket.
 pub fn serve_disk(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let parent = Machine.parent()
     // One server writes a disk at a time.
@@ -383,7 +384,7 @@ pub fn serve_disk(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let door = std.sys.Unix.listen(at, 4i32)?
     let listener = std.os.into_raw(move door)
     let settled = false
-    while Machine.parent() == parent && there(dir) {
+    while Machine.parent() == parent && there(at) {
         if wait([listener], [TO_READ], if r.missing > 0u64 { 20i32 } else { 500i32 })[0] == 0u8 { when_idle(mut r, mut settled); continue }
         let front: std.os.Fd = std.os.from_raw(listener)
         let came = try std.sys.Unix.accept(front)
@@ -392,7 +393,7 @@ pub fn serve_disk(dir: str) needs { Stay } fails { Refused, std.sys.IoError } {
         let raw = std.os.into_raw(move conn)
         let talking: std.os.Fd = std.os.from_raw(raw)
         if greet(talking, r.disk.size) {
-            while Machine.parent() == parent && there(dir) {
+            while Machine.parent() == parent && there(at) {
                 if wait([raw], [TO_READ], if r.missing > 0u64 { 20i32 } else { 500i32 })[0] == 0u8 { when_idle(mut r, mut settled); continue }
                 if !answer_disk(mut r, talking) { break }
             }

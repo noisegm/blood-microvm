@@ -277,7 +277,8 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
     if r.method == "GET" && seg.len() == 1 && seg[0] == "page.css" { return page_reply(2i32, "text/css; charset=utf-8") }
     if r.method == "GET" && seg.len() == 1 && seg[0] == "health" {
         // A member that cannot read the cluster's store cannot serve.
-        if !s.secret.is_empty() { let _ = store_get("health")? }
+        // Asked once: whoever checks it has a deadline of their own.
+        if !s.secret.is_empty() { store_reached()? }
         return empty_reply(204u16)
     }
     if !seg.is_empty() && (seg[0] == "v2" || seg[0] == "v3") { let _ = try seg.remove(0u64) }

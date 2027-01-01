@@ -72,7 +72,8 @@ pub fn team_rel(name: str) -> str needs { std.sys.Env } {
 priv fn clustered() -> bool needs { std.sys.Fs, std.sys.Env } { there(std.path.join(cluster_dir(), "sock")) }
 
 priv fn shared_ask(move cmd: Cmd) -> Answer needs { Stay } fails { Refused } {
-    let a = ask_store(cmd)?
+    // Several of these run under a lock of twenty seconds, so none may take long.
+    let a = ask_store(cmd, 2u64 * ELECTION_MS)?
     if !a.error.is_empty() { fail Refused { why: "the cluster's store: ${a.error}" } }
     a
 }
@@ -218,13 +219,14 @@ priv fn publish_file(rel: str) needs { Stay } fails { Refused, std.sys.IoError }
 }
 
 /// Tells the other servers of an event: each member writes it down as it passes,
-/// so the store need not keep it.
+/// so the store need not keep it. The keeper of a running machine calls this, so
+/// it does not wait for an election.
 priv fn share_event(e: Event) needs { Stay } {
     if !clustered() { return }
     let key = "event/${current_team()}/${e.id}"
     let _ = try {
-        shared_ask(Cmd { op: "set", key: key.clone(), value: std.json.encode(e) })?
-        shared_ask(Cmd { op: "del", key: key.clone() })?
+        let a = ask_member(Cmd { op: "set", key: key.clone(), value: std.json.encode(e) })?
+        if a.error.is_empty() { let _ = ask_member(Cmd { op: "del", key: key.clone() })? }
         true
     } catch { Refused { .. } => false }
 }

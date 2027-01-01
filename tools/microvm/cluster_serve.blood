@@ -157,6 +157,12 @@ priv fn cluster_now() -> Answer needs { Stay } fails { Wrong } {
     try { ask_member(Cmd { op: "status" })? } catch { Refused { why } => fail Wrong { status: 503u16, why: why.clone() } }
 }
 
+/// Whether the store answers now, without waiting for an election.
+priv fn store_reached() needs { Stay } fails { Wrong } {
+    let a = try { ask_member(Cmd { op: "get", key: "health" })? } catch { Refused { why } => fail Wrong { status: 503u16, why: why.clone() } }
+    if !a.error.is_empty() { fail Wrong { status: 503u16, why: "the cluster's store: ${a.error}" } }
+}
+
 priv fn store(move cmd: Cmd) -> Answer needs { Stay } fails { Wrong } {
     let a = try { ask_store(cmd)? } catch { Refused { why } => fail Wrong { status: 503u16, why: why.clone() } }
     if !a.error.is_empty() { fail Wrong { status: 503u16, why: "the cluster's store: ${a.error}" } }
@@ -231,8 +237,8 @@ priv fn reach_member(m: Member) -> Option<i32> needs { std.sys.Net } {
 priv struct Heard { status: u16, conn: Conn }
 
 /// Sends a request and reads the head of the answer. The caller closes
-/// `conn.sock`.
-priv fn call_member(s: Server, m: Member, method: str, path: str, query: str, headers: Vec<str>, body: [u8]) -> Heard needs { Serving } fails { Wrong } {
+/// `conn.sock`. With `moving`, the `note` of that move is kept meanwhile.
+priv fn call_member(s: Server, m: Member, method: str, path: str, query: str, headers: Vec<str>, body: [u8], moving: str = "", note: str = "") -> Heard needs { Serving } fails { Wrong } {
     let gone = Wrong { status: 503u16, why: "the node ${m.id} cannot be reached" }
     let sock = reach_member(m) ?? fail gone
     let whole = if query.is_empty() { path.clone() } else { "$path?$query" }
@@ -246,7 +252,11 @@ priv fn call_member(s: Server, m: Member, method: str, path: str, query: str, he
     out.push_bytes(body)
     let sent = raw_send(mut c, out.view_of())
     // What is asked may take a while, such as moving a disk.
-    let _ = wait([sock], [TO_READ], 600_000i32)
+    let until = now_s() + 600i64
+    while sent && wait([sock], [TO_READ], 5_000i32)[0] == 0u8 && now_s() < until {
+        if moving.is_empty() { continue }
+        try { keep_note(moving, note, MOVE_MS)? } catch { Wrong { status, why } => { leave(sock); fail Wrong { status, why: why.clone() } } }
+    }
     let first: Option<str> = if sent { line_of(mut c) } else { Option.None }
     let words = std.text.split(first ?? "", " ")
     let status = if words.len() > 1u64 { std.num.parse_u64(words[1]) ?? 0u64 } else { 0u64 }
@@ -265,8 +275,8 @@ priv fn call_member(s: Server, m: Member, method: str, path: str, query: str, he
 }
 
 /// A request whose answer is small: its status and body.
-priv fn ask_peer(s: Server, m: Member, method: str, path: str, query: str, headers: Vec<str>, body: [u8]) -> (u16, str) needs { Serving } fails { Wrong } {
-    let said = call_member(s, m, method, path, query, headers, body)?
+priv fn ask_peer(s: Server, m: Member, method: str, path: str, query: str, headers: Vec<str>, body: [u8], moving: str = "", note: str = "") -> (u16, str) needs { Serving } fails { Wrong } {
+    let said = call_member(s, m, method, path, query, headers, body, moving, note)?
     defer { leave(said.conn.sock) }
     let all = body_all(mut said.conn, MOST_JSON)?
     (said.status, std.text.from_utf8_lossy(all.view_of()))
@@ -490,8 +500,31 @@ priv fn again(mut c: Conn, body: [u8]) {
 /// Notes which node has a sandbox, and marks the machine as one of this cluster.
 priv fn claim(s: Server, st: Answer, id: str) needs { Stay } fails { Wrong } {
     store_set("sbx/$id", s.node_id, 0u64)?
+    mark_routed(st, id)
+}
+
+priv fn mark_routed(st: Answer, id: str) needs { Stay } {
     let _ = try std.sys.Fs.write_atomic(std.path.join(std.path.join(machines(), id), "routed"), std.bytes.of_str(st.cluster))
 }
+
+/// Notes a machine that the upkeep finds here, unless another node has one of
+/// that name: what was seen may have moved there since, and the node that loses
+/// its route ends its machine.
+priv fn claim_found(s: Server, st: Answer, id: str) needs { Stay } fails { Wrong } {
+    let noted = store(Cmd { op: "set", key: "sbx/$id", value: s.node_id.clone(), mode: "nx" })?.ok
+    if noted || store_get("sbx/$id")? == .Some(s.node_id.clone()) { mark_routed(st, id) }
+}
+
+/// Removes a machine that lives on elsewhere. It is out of sight at once, so
+/// that nobody takes a half of it for a machine of this node.
+priv fn clear_moved(dir: str, id: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let aside = std.path.join(machines(), "$GONE$id")
+    let _ = try std.sys.Fs.remove_tree(aside)
+    std.sys.Fs.rename(dir, aside)?
+    std.sys.Fs.remove_tree(aside)?
+}
+
+priv const GONE: str = ".gone-"
 
 priv fn text_at(v: std.json.Value, key: str) -> str {
     let found = try v.get(key)
@@ -1110,7 +1143,8 @@ priv fn send_sparse(mut c: Conn, path: str) -> Reply needs { Serving } fails { s
 /// bytes that came.
 priv fn pull_file(s: Server, m: Member, kind: str, id: str, name: str, to: str, keep: str) -> u64 needs { Serving } fails { Wrong, std.sys.IoError } {
     let broke = Wrong { status: 502u16, why: "$name of $id did not come whole from ${m.id}" }
-    let said = call_member(s, m, "GET", "/node/v1/file", "in=$kind&id=$id&name=$name", [], [])?
+    if !keep.is_empty() { keep_note(id, keep, MOVE_MS)? }
+    let said = call_member(s, m, "GET", "/node/v1/file", "in=$kind&id=$id&name=$name", [], [], if keep.is_empty() { "" } else { id }, keep)?
     defer { leave(said.conn.sock) }
     if said.status != 200u16 { fail broke }
     let fd = std.sys.Fs.open(to, .ReadWriteCreate)?
@@ -1120,9 +1154,10 @@ priv fn pull_file(s: Server, m: Member, kind: str, id: str, name: str, to: str, 
     let came = 0u64
     let end = false
     let kept_at = now_s()
+    let quiet: u64 = 0
     while !end {
         // The note that this is being moved lasts as long as bytes come.
-        if !keep.is_empty() && now_s() >= kept_at + 5i64 { kept_at = now_s(); store_set("move/$id", keep, MOVE_MS)? }
+        if !keep.is_empty() && now_s() >= kept_at + 5i64 { kept_at = now_s(); keep_note(id, keep, MOVE_MS)? }
         let view = held.view_of()
         let line = 0u64
         while line < view.len() && view[line] != 10u8 { line += 1u64 }
@@ -1149,6 +1184,12 @@ priv fn pull_file(s: Server, m: Member, kind: str, id: str, name: str, to: str, 
                 continue
             }
         }
+        if said.conn.held.len() == 0u64 && wait([said.conn.sock], [TO_READ], 5_000i32)[0] == 0u8 {
+            quiet += 1
+            if quiet == 6 { fail broke }
+            continue
+        }
+        quiet = 0
         let (piece, whole) = body_piece(mut said.conn)
         if !whole || (piece.len() == 0u64 && said.conn.body_over) { fail broke }
         held.push_bytes(piece.view_of())
@@ -1228,7 +1269,7 @@ priv fn put_away(id: str) -> Folder needs { Serving } fails { Wrong, Refused, st
     let why = held_here(dir)
     if !why.is_empty() { fail Wrong { status: 409u16, why: "$id cannot move: $why" } }
     hydrate_paused_disk(dir)?
-    let running = doing(id) is .Some(_)
+    let running = runs(id)
     if running { pause(id)? }
     // Never wake a paused guest merely to export it. In particular, a VZ
     // checkpoint must not be converted to a cold boot when changing nodes.
@@ -1257,6 +1298,17 @@ priv const MOVE_MS: u64 = 20_000u64
 // Keep the source paused during that wait, including when no files are flowing.
 priv const RESTORE_MS: u64 = 420_000u64
 
+/// Keeps the note of a move for another `ms`. One that ran out is not taken
+/// back: the other server may have let its machine go on by then, or given it
+/// to someone else.
+priv fn keep_note(id: str, note: str, ms: u64) needs { Stay } fails { Wrong } {
+    let now = store(Cmd { op: "get", key: "move/$id" })?
+    if !now.found || now.value != note ||
+        !store(Cmd { op: "set", key: "move/$id", value: note.clone(), mode: "rev", rev: now.rev, ttl_ms: ms })?.ok {
+        fail Wrong { status: 409u16, why: "the move of $id expired during transfer" }
+    }
+}
+
 priv fn move_claim(id: str, node: str, from: str, route: Answer) -> Cmd fails { Wrong } {
     if !route.found || route.value != from {
         fail Wrong { status: 409u16, why: "$from no longer owns $id" }
@@ -1284,9 +1336,9 @@ priv fn adopt(s: Server, id: str, from: str) needs { Serving } fails { Wrong, Re
     if enter_holder(id) { enter(""); fail Wrong { status: 409u16, why: "$id is here already" } }
     let note = "${s.node_id} $from"
     if !store(Cmd { op: "set", key: "move/$id", value: note.clone(), ttl_ms: MOVE_MS, mode: "nx" })?.ok { fail Wrong { status: 409u16, why: "$id is being moved already" } }
-    defer { try { store_del("move/$id")? } catch { Wrong { why, .. } => log_line(main_home(), "error", why) } }
+    defer { try { if store_get("move/$id")? == .Some(note.clone()) { store_del("move/$id")? } } catch { Wrong { why, .. } => log_line(main_home(), "error", why) } }
     let transfer = move_claim(id, s.node_id, from, store(Cmd { op: "get", key: "sbx/$id" })?)?
-    let (status, text) = ask_peer(s, m, "POST", "/node/v1/export/$id", "", [], [])?
+    let (status, text) = ask_peer(s, m, "POST", "/node/v1/export/$id", "", [], [], id, note)?
     let made = try std.json.decode<Folder>(text)
     let folder = match made { .Ok(f) if status == 200u16 => f.clone(), _ => fail Wrong { status: 409u16, why: text.clone() } }
     // It goes into the folder of the team that it is of.
@@ -1327,11 +1379,7 @@ priv fn adopt(s: Server, id: str, from: str) needs { Serving } fails { Wrong, Re
     std.sys.Fs.write_atomic(about, std.bytes.of_str(std.text.replace(was, "${folder.home}/", "${main_home()}/")))?
     // Kept until the cluster knows that it is here.
     std.sys.Fs.write_atomic(std.path.join(part, "incoming"), std.bytes.of_str(from))?
-    let lease = store(Cmd { op: "get", key: "move/$id" })?
-    if !lease.found || lease.value != note ||
-        !store(Cmd { op: "set", key: "move/$id", value: note.clone(), mode: "rev", rev: lease.rev, ttl_ms: RESTORE_MS })?.ok {
-        fail Wrong { status: 409u16, why: "the move of $id expired during transfer" }
-    }
+    keep_note(id, note, RESTORE_MS)?
     std.sys.Fs.rename(part, to)?
     installed = true
     log_line(main_home(), "info", "sandbox $id came from $from: $came bytes of files")
@@ -1351,6 +1399,7 @@ priv fn adopt(s: Server, id: str, from: str) needs { Serving } fails { Wrong, Re
 /// server that took one, or the one that gave it, was gone in the middle.
 priv fn settle_moves(s: Server) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     for e in std.sys.Fs.list(machines()) ?? [] {
+        if e.name.starts_with(GONE) { let _ = try std.sys.Fs.remove_tree(std.path.join(machines(), e.name)); continue }
         let half = e.name.starts_with(".incoming-")
         let id = if half { e.name[10u64..e.name.len()].clone() } else { e.name.clone() }
         let dir = std.path.join(machines(), e.name)
@@ -1370,7 +1419,7 @@ priv fn settle_moves(s: Server) needs { Serving } fails { Wrong, Refused, std.sy
             std.sys.Fs.remove(std.path.join(dir, "moving"))?
             log_line(main_home(), "info", "sandbox $id stays: its move was not finished")
         } else if owner is .Some(_) {
-            std.sys.Fs.remove_tree(dir)?
+            clear_moved(dir, id)?
         } else if store_get("orphaned/$id")? is .Some(_) {
             std.sys.Fs.remove(std.path.join(dir, "moving"))?
             stop(id)?
@@ -1452,7 +1501,7 @@ priv fn node_api(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply nee
             // It lives on elsewhere: no event says that it ended.
             if there(std.path.join(dir, "moving")) {
                 let owner = store_get("sbx/$id")?
-                if owner is .Some(node) && node != s.node_id { std.sys.Fs.remove_tree(dir)? }
+                if owner is .Some(node) && node != s.node_id { clear_moved(dir, id)? }
             }
         },
         _ => fail missing("there is no such address"),
@@ -1475,7 +1524,7 @@ priv fn keep_routes(s: Server, st: Answer) needs { Stay } fails { Wrong } {
         let dir = std.path.join(machines(), l.name)
         if there(std.path.join(dir, "moving")) || there(std.path.join(dir, "incoming")) { continue }
         let read: Option<str> = try std.sys.Fs.read_text(std.path.join(dir, "routed"))
-        if (read ?? "") == st.cluster { marked.push(l.name.clone()) } else { claim(s, st, l.name)? }
+        if (read ?? "") == st.cluster { marked.push(l.name.clone()) } else { claim_found(s, st, l.name)? }
     }
     let all = store(Cmd { op: "list", key: "sbx/" })?
     let noted: std.Map<str, str> = std.Map.new()
@@ -1584,6 +1633,8 @@ priv fn tend(s: Server, st: Answer, led_s: i64, mut seen: std.Map<str, str>) nee
         // was stopping has a minute to be back.
         let gone = match found { .Some(m) => m.state == "dead" || (m.state == "left" && m.quiet_s >= 60u64), .None => true }
         if gone && led_s >= 8i64 {
+            // What was read may have waited for an election that another won.
+            if cluster_now()?.leader != st.leader { return }
             store_set("orphaned/$id", owner, 86_400_000u64)?
             store_del(all.keys[i])?
             emit("sandbox.lifecycle.killed", id, Life {}, "orphaned")

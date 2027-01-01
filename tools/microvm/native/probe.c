@@ -68,6 +68,16 @@ int main(int argc, char **argv) {
       usleep(20000);
     }
   }
+  if (!strcmp(what, "lines")) { // 20000 numbered lines, one write each
+    for (unsigned n = 0; n < 20000; n++) {
+      char line[12] = "0000000000\n";
+      unsigned left = n;
+      for (int i = 9; i >= 0; i--, left /= 10) line[i] = '0' + left % 10;
+      if (write(1, line, 11) != 11) return 1;
+      if (n % 4 == 0) usleep(1000);
+    }
+    return 0;
+  }
   if (!strcmp(what, "busy")) { // stays behind and reads the folder without a pause
     if (fork()) return 0;
     setsid(); close(1); close(2);

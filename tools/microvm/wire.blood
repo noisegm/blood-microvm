@@ -88,7 +88,9 @@ priv fn flush(to: i32, mut q: Queue) -> bool needs { std.os.Libc, std.sys.Net } 
 }
 
 /// What has come on one line, cut into frames.
-priv struct Inbox { held: Vec<u8> = [], at: u64 = 0, bad: bool = false }
+/// `asked`: the end of a command of `all_read` is still to come. `shut`: the
+/// other side left while an answer was waited for.
+priv struct Inbox { held: Vec<u8> = [], at: u64 = 0, bad: bool = false, asked: bool = false, shut: bool = false }
 
 /// Takes in what is there. False when the other side has left.
 priv fn hear(from: i32, mut b: Inbox) -> bool needs { std.os.Libc, std.sys.Net } {
@@ -162,9 +164,88 @@ priv fn answer(from: i32, mut b: Inbox, ms: i64) -> Option<Frame> needs { std.os
         if next_frame(mut b) is .Some(f) { return .Some(f) }
         let left = (end - std.sys.Clock.wall().ns) / 1_000_000
         if left <= 0 { return .None }
-        if wait([from], [TO_READ], std.num.min(left, 1000).to_i32())[0] != 0u8 && !hear(from, mut b) { return next_frame(mut b) }
+        if wait([from], [TO_READ], std.num.min(left, 1000).to_i32())[0] != 0u8 && !hear(from, mut b) { b.shut = true; return next_frame(mut b) }
     }
     .None
+}
+
+/// The answer of the guest itself, if it comes within `ms`. What was on its way
+/// from commands when the machine was saved comes first; it stays in `b`, in
+/// order. `except` names a channel whose frames nobody waits for any more.
+priv fn own_answer(from: i32, mut b: Inbox, except: u8, ms: i64) -> Option<Frame> needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } {
+    let end = std.sys.Clock.wall().ns + ms * 1_000_000
+    let passed: Vec<u8> = []
+    let got: Option<Frame> = .None
+    while got is .None {
+        let f = answer(from, mut b, std.num.max((end - std.sys.Clock.wall().ns) / 1_000_000, 0)) ?? break
+        if f.channel == 0u8 && (f.kind == READY || f.kind == REFUSAL) { got = .Some(f) } else if f.channel != except {
+            passed.push_bytes(frame(f.kind, f.channel, f.body.view_of()).view_of())
+        }
+    }
+    passed.push_bytes(not_taken(b).view_of())
+    b.held = passed
+    b.at = 0
+    got
+}
+
+/// Sends the guest all that waits for it, and sees that it has read it. What is
+/// on its way to a guest is not in its memory: saved then, it would take the
+/// next frame for the rest of one that was cut. The guest takes frames in their
+/// order, so the end of a command on channel 0, which no one else gets, says
+/// that those before were read. What else it says stays in `b`, in order.
+priv fn all_read(line: i32, mut to_guest: Queue, mut b: Inbox, ms: i64) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } {
+    let end = std.sys.Clock.wall().ns + ms * 1_000_000
+    // The guest ends this once the commands it was given are in their folders
+    // and run. One from before that does not know it, and ends it at once.
+    let ask = frame(RUN, 0u8, order_bytes(Order { words: ["\x01settle"], folder: "/", user: "root", quiet: true }).view_of())
+    let passed: Vec<u8> = []
+    // One that came too late for an earlier save says nothing of this one.
+    let late = b.asked
+    if !late { to_guest.bytes.push_bytes(ask.view_of()); b.asked = true }
+    let done = false
+    while true {
+        while next_frame(mut b) is .Some(f) {
+            if f.channel != 0u8 { passed.push_bytes(frame(f.kind, f.channel, f.body.view_of()).view_of()); continue }
+            if f.kind != EXIT { continue }
+            b.asked = late
+            if !late { done = true; break }
+            late = false
+            to_guest.bytes.push_bytes(ask.view_of())
+        }
+        let left = (end - std.sys.Clock.wall().ns) / 1_000_000
+        if done || b.bad || left <= 0 || !flush(line, mut to_guest) { break }
+        let wants = TO_READ | (if to_guest.bytes.len() > 0 { TO_WRITE } else { 0u8 })
+        if (wait([line], [wants], std.num.min(left, 1000).to_i32())[0] & TO_READ) != 0u8 && !hear(line, mut b) { break }
+    }
+    passed.push_bytes(not_taken(b).view_of())
+    b.held = passed
+    b.at = 0
+    done
+}
+
+/// What has come on a line and was not taken yet, which may end within a frame.
+priv fn not_taken(b: Inbox) -> Vec<u8> {
+    let rest: Vec<u8> = []
+    rest.push_bytes(b.held[b.at..b.held.len()])
+    rest
+}
+
+test "what was on its way comes before the guest's own answer and is kept" {
+    provide { std.os.Libc, std.sys.Net = std.sys.Net.Live, std.sys.Clock = std.sys.Clock.Live, Machine } {
+        let out = frame(OUT, 1u8, std.bytes.of_str("ab"))
+        let b = Inbox {}
+        // The rest of a frame whose start was taken in before the save, then
+        // one that nobody waits for, the answer, and the start of another.
+        b.held.push_bytes(out.view_of())
+        b.held.push_bytes(frame(EXIT, 64u8, [0u8, 0u8]).view_of())
+        b.held.push_bytes(frame(READY, 0u8, []).view_of())
+        b.held.push_bytes(out[0..7])
+        let up = own_answer(-1i32, mut b, 64u8, 0i64)
+        assert(up is .Some(f) && f.kind == READY)
+        assert(next_frame(mut b) is .Some(f) && f.kind == OUT && f.channel == 1u8 && f.body.len() == 2u64)
+        assert(next_frame(mut b) is .None)
+        assert(not_taken(b).len() == 7u64)
+    }
 }
 
 /// What to run, and how.

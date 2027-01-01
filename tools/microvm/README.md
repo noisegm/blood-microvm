@@ -230,7 +230,9 @@ used it and no command ran.
 - A copy sees the folders of its snapshot, or another `/work` with `--dir`. It
   may change them only with its own `--rw`.
 - A machine is not paused or saved while someone waits for a command in it. A
-  line to a port and a watch of a folder do not count: a pause ends them.
+  line to a port and a watch of a folder do not count: a pause ends them. One
+  that does not read holds nothing up: what waits for it is kept until it
+  takes that or leaves, and the machine can go on meanwhile.
 - After a pause and in a copy the time of day is set, the random numbers are
   new, and the folder is mounted again. A program that had files of `/work`
   open has to open them again.
@@ -241,6 +243,12 @@ used it and no command ran.
   the files, which are in `~/.local/share/microvm` or `MICROVM_HOME`.
 - A disk image must not change while a saved machine relies on it; if it has,
   the machine is refused.
+- What commands had said and nobody had read when a machine was saved goes along
+  with it. Before the save the guest has to read all that was sent to it; one
+  that does not within 30 s is not saved and runs on. A command that was only
+  just started first gets up to 3 s to enter its folder. A machine that an
+  earlier version saved in the middle of such a transfer can still fail to
+  resume.
 - macOS opens a saved machine only on the Mac that saved it.
 - After a restart of the Mac, machines that were not paused are lost.
 
@@ -689,6 +697,9 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   thousand sandboxes. `--resp-listen IP:PORT` speaks the Redis protocol over it:
   `AUTH` (the cluster secret), `PING`, `QUIT`, `GET`, `SET` with `NX`, `XX`, `EX`
   and `PX`, `DEL` and `EXISTS` of one key.
+  A driver writes to its disk before it answers, and one that is silent for 0.7 to
+  1.4 s loses the lead. Keep `MICROVM_HOME` of drivers on a disk that syncs well
+  within that; an external hard drive that took 3 s did not keep a leader.
 - A new sandbox goes to a node of the image's architecture that has room (at
   most four CPUs of sandboxes for each of the host's, twice its memory, 512 MiB
   of free disk) and the features it needs; `--node-cpus` and `--node-memory-mb`
@@ -709,7 +720,8 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   store has, and is taken only if the store still has that, so two changes at
   once from two servers are both kept. The store forwards events as they
   happen. Each member appends them to its own history, so a new member
-  may have less than 30 days available.
+  may have less than 30 days available. An event that happens while there is no
+  leader stays on the server where it happened.
 - They are sealed with a key made from the cluster secret, which a member
   therefore has as soon as it can join. `MICROVM_SECRET`, where it is set, must
   be the same on every server. Each member keeps them in its folder as a single

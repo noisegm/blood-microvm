@@ -411,6 +411,14 @@ pub fn doing(name: str) -> Option<Doing> needs { Stay } {
     match made { .Ok(d) => .Some(d.clone()), .Err(_) => .None }
 }
 
+/// Whether a machine has its keeper, which may be busy: one that saves or sets
+/// back memory answers `doing` only after that.
+pub fn runs(name: str) -> bool needs { Stay } {
+    let line = call(keeper_socket(std.path.join(machines(), name))) ?? return false
+    leave(line)
+    true
+}
+
 /// Machines and then snapshots, each by name.
 pub fn listed() -> Vec<Listed> needs { Stay } {
     let out: Vec<Listed> = []
@@ -425,8 +433,11 @@ pub fn listed() -> Vec<Listed> needs { Stay } {
             if !saved {
                 let life = life_in(dir)
                 l.tags = life.tags.clone()
+                let now = doing(e.name)
+                if now is .None && runs(e.name) { now = .Some(doing_in(dir)) }
+                // Looked at last, as it may have been paused meanwhile.
                 l.state = if there(std.path.join(dir, "state")) || there(std.path.join(dir, "cold")) { "paused" } else { "lost" }
-                if doing(e.name) is .Some(d) {
+                if now is .Some(d) {
                     l.state = "running"
                     l.ends = life.ends
                     l.commands = d.waited_for

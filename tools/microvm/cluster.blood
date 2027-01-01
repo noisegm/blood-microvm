@@ -15,6 +15,8 @@ priv const SUSPICION_MS: u64 = 5_000u64
 priv const DEAD_MS: u64 = 5_000u64
 priv const HEARTBEAT_MS: u64 = 100u64
 priv const ELECTION_MS: u64 = 700u64
+/// How long a request waits for a leader: several elections, as etcd does.
+priv const STORE_WAIT_MS: u64 = 5_000u64 + 2u64 * ELECTION_MS
 /// A request that no majority has taken in by then is not acknowledged.
 priv const ASK_MS: u64 = 8_000u64
 /// Entries of the log before it is put into a snapshot.
@@ -1357,6 +1359,11 @@ priv fn rejected_before_append(error: str) -> bool {
     error == "not the leader" || error == "there is no leader"
 }
 
+test "a request outlasts an election that has to be held twice" {
+    // Each may take twice ELECTION_MS before the vote.
+    assert(STORE_WAIT_MS > 2u64 * (2u64 * ELECTION_MS) + 2u64 * ELECTION_MS)
+}
+
 test "a store retry requires an explicit refusal before append" {
     assert(rejected_before_append("not the leader"))
     assert(rejected_before_append("there is no leader"))
@@ -1365,10 +1372,11 @@ test "a store retry requires an explicit refusal before append" {
     assert(!rejected_before_append(""))
 }
 
-/// Give a stale leader address one election interval to clear. A failed
-/// transport leaves the outcome unknown and returns directly to recovery.
-pub fn ask_store(cmd: Cmd) -> Answer needs { Stay } fails { Refused } {
-    let until = now_ms() + 2u64 * ELECTION_MS
+/// Gives the members time to elect a leader: one election may take all of its
+/// longest wait before the vote even starts, and a split vote needs another.
+/// A failed transport leaves the outcome unknown and returns directly to recovery.
+pub fn ask_store(cmd: Cmd, wait_ms: u64 = STORE_WAIT_MS) -> Answer needs { Stay } fails { Refused } {
+    let until = now_ms() + wait_ms
     let a = ask_member(cmd)?
     while rejected_before_append(a.error) && now_ms() < until {
         std.sys.Clock.sleep(std.time.millis(HEARTBEAT_MS.to_i64()))

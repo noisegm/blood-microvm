@@ -2228,6 +2228,7 @@ struct channel {
   int used, child, in, out, err, over, code, held, last; // `last`: no more input comes
   int signalled; // ended by a signal, not by its own exit
   int ours; // run by the host for its own use, and waited for by it
+  int begins; // closed by the other side once its program runs, or cannot
   char *input;
   unsigned at, len;
 };
@@ -2246,6 +2247,21 @@ static char *next(char **at, char *end) {
   if (s >= end) return end;
   *at = s + strlen(s) + 1;
   return s;
+}
+
+// Waits until every command is in its folder and runs. The folders are mounted
+// anew when a saved machine goes on, and one that was about to enter its folder
+// then could not. One that is frozen or finds its folder stuck is not waited for
+// any longer than this.
+static void all_begun(void) {
+  for (unsigned long end = now_ms() + 3000; ; ) {
+    struct channel *c = 0;
+    for (int i = 0; i < CHANNELS && !c; i++) if (all[i].used && all[i].begins >= 0) c = &all[i];
+    long left = (long)(end - now_ms());
+    if (!c || left <= 0) return;
+    struct watched w = {c->begins, IN, 0};
+    if (poll(&w, 1, left) > 0) { close(c->begins); c->begins = -1; }
+  }
 }
 
 // Body: flags, rows and columns, then words that each end in a zero byte: who
@@ -2286,6 +2302,11 @@ static void start(int id, char *body, unsigned n) {
   while (at < end && argc < 4095) command[argc++] = next(&at, end);
   command[argc] = 0;
   if (!argc) return;
+  if (known && !uid && (flags & (32 | 4)) == 32 && !strcmp(command[0], "\1settle")) {
+    all_begun();
+    tell('x', id, "\0", 2);
+    return;
+  }
   if (known && !uid && (flags & (32 | 4)) == 32 && !strcmp(command[0], "\1collapse")) {
     char reply[256];
     int n = collapse_pages(reply, sizeof reply);
@@ -2304,6 +2325,8 @@ static void start(int id, char *body, unsigned n) {
     size_to(in[1], (byte *)body + 1);
     out[0] = in[1];
   } else { pipe2(in, CLOEXEC); pipe2(out, CLOEXEC); pipe2(err, CLOEXEC); }
+  int begins[2] = {-1, -1};
+  pipe2(begins, CLOEXEC);
   int child = fork();
   if (!child) {
     setsid();
@@ -2324,17 +2347,17 @@ static void start(int id, char *body, unsigned n) {
     if (command[0][0] == 1) {
       // No other program starts, so nothing closes these for us, and our own
       // input would never end.
-      for (int i = 3; i < 4 + 3 * CHANNELS + 8; i++) close(i);
+      for (int i = 3; i < 4 + 4 * CHANNELS + 8; i++) close(i);
       _exit(ourselves(command));
     }
     execvp(command[0], command);
     complain("run", command[0]);
     _exit(127);
   }
-  close(in[0]); close(out[1]); close(err[1]); close(tty);
+  close(in[0]); close(out[1]); close(err[1]); close(tty); close(begins[1]);
   memset(c, 0, sizeof *c);
   c->ours = (flags & (32 | 4)) == 32;
-  c->used = 1; c->child = child; c->in = in[1]; c->out = out[0]; c->err = err[0];
+  c->used = 1; c->child = child; c->in = in[1]; c->out = out[0]; c->err = err[0]; c->begins = begins[0];
   c->input = malloc(ROOM);
   // envd names a process by its own number.
   unsigned pid = child;
@@ -2373,7 +2396,7 @@ static void finish(int id) {
     while (w.fd >= 0 && poll(&w, 1, 0) > 0 && pass(id, w.fd, i ? 'e' : 'o')) {}
   }
   if (c->in >= 0 && c->in != c->out) close(c->in);
-  close(c->out); close(c->err);
+  close(c->out); close(c->err); close(c->begins);
   free(c->input);
   char how[2] = {c->code, c->signalled};
   c->used = 0;
@@ -2392,6 +2415,7 @@ static void drop_ours(void) {
     if (c->in >= 0 && c->in != c->out) close(c->in);
     close(c->out);
     close(c->err);
+    close(c->begins);
     free(c->input);
     c->used = 0;
   }
@@ -2428,7 +2452,8 @@ static void listen_to_host(void) {
 }
 
 _Noreturn static void serve(void) {
-  static struct watched w[2 + 3 * CHANNELS];
+  // Under 1024, as `poll` takes no more than a process may have files.
+  static struct watched w[2 + 4 * CHANNELS];
   pipe2(bell, CLOEXEC | NONBLOCK);
   signal(17, ring);
   signal(13, (void (*)(int))1);
@@ -2438,18 +2463,20 @@ _Noreturn static void serve(void) {
     w[1] = (struct watched){bell[0], IN, 0};
     for (int i = 0; i < CHANNELS; i++) {
       struct channel *c = &all[i];
-      struct watched *v = &w[2 + 3 * i];
-      v[0].fd = v[1].fd = v[2].fd = -1;
+      struct watched *v = &w[2 + 4 * i];
+      v[0].fd = v[1].fd = v[2].fd = v[3].fd = -1;
       if (!c->used) continue;
+      v[3] = (struct watched){c->begins, IN, 0};
       if (c->at < c->len) v[0] = (struct watched){c->in, OUT, 0};
       if (!c->held) { v[1] = (struct watched){c->out, IN, 0}; v[2] = (struct watched){c->err, IN, 0}; }
     }
-    if (poll(w, 2 + 3 * CHANNELS, -1) < 0) continue;
+    if (poll(w, 2 + 4 * CHANNELS, -1) < 0) continue;
     if (w[1].revents) { char rung[64]; while (read(bell[0], rung, sizeof rung) > 0) {} }
     for (int i = 0; i < CHANNELS; i++) {
       struct channel *c = &all[i];
-      struct watched *v = &w[2 + 3 * i];
+      struct watched *v = &w[2 + 4 * i];
       if (!c->used) continue;
+      if (v[3].fd >= 0 && v[3].revents) { close(c->begins); c->begins = -1; }
       if (v[1].fd >= 0 && v[1].revents && !pass(i, c->out, 'o')) { if (c->in == c->out) c->in = -1; close(c->out); c->out = -1; }
       if (v[2].fd >= 0 && v[2].revents && !pass(i, c->err, 'e')) { close(c->err); c->err = -1; }
       if (v[0].fd >= 0 && v[0].revents && c->in >= 0) {

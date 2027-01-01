@@ -27,7 +27,13 @@ pub struct Job {
 }
 
 @derive(std.Json)
-pub struct Doing { pub waited_for: u64 = 0, pub jobs: Vec<Job> = [] }
+pub struct Doing {
+    pub waited_for: u64 = 0
+    pub jobs: Vec<Job> = []
+    /// What the guest had said when the machine was saved and nobody had taken
+    /// yet, in hex, sealed where the memory is. The saved memory no longer has it.
+    pub unread: str = ""
+}
 
 /// Someone on a line. `channel` is 0 until they have a command.
 priv struct Peer { line: i32, box: Inbox, out: Queue, channel: u8 = 0, joined: bool = false, quiet: bool = false, about: str = "", held: bool = false, gone: bool = false, leaving: bool = false, control: bool = false, id: u64 = 0u64, keep_as: str = "", waiting: Option<Frame> = .None }
@@ -43,6 +49,9 @@ priv const SAMPLER: u8 = 64u8
 priv const SAMPLE_EVERY: i64 = 5i64
 
 priv enum End { Paused, Over }
+
+/// How a machine ended, and those who may still have to be told something.
+priv struct Finished { how: End, peers: Vec<Peer> }
 
 pub fn hold(name: str) needs { Stay } fails { Refused } {
     // The stand-in guest shares this process tree. A full jail is applied when
@@ -119,7 +128,7 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     let saved = if paused { own.clone() } else if !from_disk && !k.from.is_empty() { std.path.join(std.path.join(snapshots(), k.from), "state") } else { "" }
     if !saved.is_empty() { let _ = linux_cow_ready(saved) }
     // A disk that is partly in the object store is served by a program beside
-    // this one, which ends with it.
+    // this one, which ends with the machine.
     let disk = if disk_is_lazy(dir) { served_disk(dir)? } else if k.own_disk { std.path.join(dir, "disk") } else { k.disk.clone() }
     if !k.own_disk {
         if !saved.is_empty() && disk_now(k.disk)? != k.disk_was { fail Refused { why: "${k.disk} has changed since the machine was saved" } }
@@ -150,6 +159,7 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
 
     let box = Inbox {}
     if !state.is_empty() {
+        box.held = std.enc.hex_decode_vec(unsealed(doing_in(dir).unread)) ?? fail Refused { why: "jobs.json is damaged" }
         let body: Vec<u8> = std.sys.Random.bytes(32) ?? fail Refused { why: "no random numbers" }
         let now: u64 = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
         for i in 0..8u64 { body.push(((now >> (8 * i)) & 255).to_u8()) }
@@ -166,10 +176,10 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
         let list = guest_setup(k)
         let _ = send(line, SETUP, list.view_of())
     }
-    let up = answer(line, mut box, 30_000)
+    let up = own_answer(line, mut box, SAMPLER, 30_000)
     if !(up is .Some(f) && f.kind == READY) {
         Machine.end()
-        let why = if up is .Some(f) && f.kind == REFUSAL { std.text.from_utf8_lossy(f.body.view_of()) } else { "nothing answers in it" }
+        let why = if up is .Some(f) && f.kind == REFUSAL { std.text.from_utf8_lossy(f.body.view_of()) } else if box.shut { "the line to it was closed" } else { "nothing answers in it" }
         fail Refused { why: "the machine started, but $why" }
     }
     note(dir, k)?
@@ -212,9 +222,38 @@ priv fn hold_in(dir: str, name: str) needs { Stay } fails { Refused, std.sys.IoE
     let ended = attend(Held { name: name.clone(), dir: dir.clone(), kind: k.clone(), line }, door, control, mut box)
     let _ = try std.sys.Net.close(move door)
     let _ = try std.sys.Net.close(move control)
-    for p in [at, beside] { let _ = try std.sys.Fs.remove(p) }
+    // The disk's server ends when its socket is gone.
+    for p in [at, beside, std.path.join(dir, "nbd")] { let _ = try std.sys.Fs.remove(p) }
     if sockets != dir { let _ = try std.sys.Fs.remove_tree(sockets) }
-    if ended is .Over && there(dir) { std.sys.Fs.remove_tree(dir)? }
+    let cleared = try { if ended.how is .Over && there(dir) { std.sys.Fs.remove_tree(dir)? }; () }
+    // Last, as the machine may go on with another keeper once one has its answer:
+    // nothing of this one may be in its folder then, nor be removed from it.
+    last_words(mut ended.peers)
+    cleared?
+}
+
+/// Gives all that still have a line what waits for them, and hangs up. One that
+/// takes nothing keeps none of the others waiting. What they still send has no
+/// machine to go to, but is taken in: one that waits to send would never read.
+priv fn last_words(mut peers: Vec<Peer>) needs { std.os.Libc, std.sys.Net, Machine } {
+    while true {
+        let i = peers.len()
+        while i > 0 {
+            i -= 1
+            if !flush(peers[i].line, mut peers[i].out) || peers[i].out.bytes.len() == 0 { leave(peers[i].line); let _ = try peers.remove(i) }
+        }
+        if peers.is_empty() { return }
+        let fds: Vec<i32> = []
+        let wants: Vec<u8> = []
+        for p in peers { fds.push(p.line); wants.push(TO_READ | TO_WRITE) }
+        let came = wait(fds.view_of(), wants.view_of(), 1000i32)
+        let k = peers.len()
+        while k > 0 {
+            k -= 1
+            peers[k].box = Inbox {}
+            if (came[k] & TO_READ) != 0u8 && !hear(peers[k].line, mut peers[k].box) { leave(peers[k].line); let _ = try peers.remove(k) }
+        }
+    }
 }
 
 priv fn say_to(mut p: Peer, kind: u8, body: [u8]) {
@@ -276,10 +315,11 @@ priv fn someone_waits(peers: [Peer]) -> bool {
 }
 
 /// What is saved with the machine: also the channels that are in use, so that no
-/// other command gets one before it is free.
+/// other command gets one before it is free. Not those of quiet ones: the guest
+/// ends these itself when it goes on.
 priv fn with_lines(d: Doing, peers: [Peer]) -> Doing {
     let all = d.clone()
-    for p in peers { if p.channel != 0u8 && !p.leaving { all.jobs.push(Job { id: p.channel, what: "", kept: MOST_LOG, line: p.joined }) } }
+    for p in peers { if p.channel != 0u8 && !p.leaving && !p.quiet { all.jobs.push(Job { id: p.channel, what: "", kept: MOST_LOG, line: p.joined }) } }
     all
 }
 
@@ -298,11 +338,19 @@ priv fn to_log(dir: str, mut j: Job, kind: u8, piece: [u8]) needs { std.sys.Fs }
 }
 
 /// Serves until the machine is over or paused.
-priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inbox) -> End needs { Stay } {
+priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inbox) -> Finished needs { Stay } {
     without_waiting(h.line)
     let to_guest = queue()
     let doing = doing_in(h.dir)
-    for j in doing.jobs { if j.line && !j.over { to_guest.bytes.push_bytes(frame(KILL, j.id, []).view_of()) } }
+    // It is in `from_guest` by now.
+    doing.unread = ""
+    for j in doing.jobs {
+        if j.over { continue }
+        // Whoever held its output back before the pause is gone, and a command
+        // that is held does not end, not even when it is killed.
+        to_guest.bytes.push_bytes(frame(GO, j.id, []).view_of())
+        if j.line { to_guest.bytes.push_bytes(frame(KILL, j.id, []).view_of()) }
+    }
     let peers: Vec<Peer> = []
     let served = false
     // The second in which its lifetime was last looked at, and why it ends.
@@ -331,6 +379,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
         let over = false
         if (came[1] & TO_READ) != 0u8 && !hear(h.line, mut from_guest) { break }
         while next_frame(mut from_guest) is .Some(f) {
+            if f.channel == 0u8 { if f.kind == EXIT { from_guest.asked = false }; continue }
             if f.channel == SAMPLER {
                 if f.kind == OUT { sample.push_bytes(f.body.view_of()) }
                 if f.kind == EXIT {
@@ -460,7 +509,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                             continue
                         }
                         let kept = with_lines(doing, peers.view_of())
-                        let why = saved(h, kept, if f.kind == PAUSE { "" } else { std.text.from_utf8_lossy(f.body.view_of()) })
+                        let why = saved(h, mut kept, mut to_guest, mut from_guest, if f.kind == PAUSE { "" } else { std.text.from_utf8_lossy(f.body.view_of()) })
                         if why is .Some(trouble) { last_word(mut peers[i], REFUSAL, std.bytes.of_str(trouble)); continue }
                         last_word(mut peers[i], READY, [])
                         if f.kind == PAUSE { doing = kept; ending = .Some(.Paused) } else if !h.kind.quiet { emit("sandbox.lifecycle.checkpointed", h.name, life_in(h.dir), "") }
@@ -486,7 +535,8 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
         // The one command has been run, or whoever wanted that never came.
         if h.kind.once && peers.is_empty() && (served || idle >= 10) { ending = .Some(.Over) }
         if ending is .None && h.kind.idle > 0 && idle >= h.kind.idle.to_i64() {
-            if saved(h, doing, "") is .None { ending = .Some(.Paused) } else { last_use = std.sys.Clock.wall().ns }
+            let kept = doing.clone()
+            if saved(h, mut kept, mut to_guest, mut from_guest, "") is .None { doing = kept; ending = .Some(.Paused) } else { last_use = std.sys.Clock.wall().ns }
         }
         // Its lifetime, which may have changed since the last look.
         let now = now_s()
@@ -513,7 +563,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
                 } else if life.at_end == "pause" {
                     // Those who wait lose their line; their commands stay as they are.
                     let kept = with_lines(doing, peers.view_of())
-                    if saved(h, kept, "") is .None { doing = kept; ending = .Some(.Paused); reason = "timeout" } else { life.ends = now + 60i64; let _ = try { note_life(h.dir, life)?; true } catch { std.sys.IoError { .. } => false } }
+                    if saved(h, mut kept, mut to_guest, mut from_guest, "") is .None { doing = kept; ending = .Some(.Paused); reason = "timeout" } else { life.ends = now + 60i64; let _ = try { note_life(h.dir, life)?; true } catch { std.sys.IoError { .. } => false } }
                 } else { ending = .Some(.Over); reason = "timeout" }
             }
         }
@@ -525,11 +575,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
             if e is .Paused { log_line(h.dir, "info", "the machine was paused") }
             if !h.kind.quiet && !h.kind.once { emit(if e is .Paused { "sandbox.lifecycle.paused" } else { "sandbox.lifecycle.killed" }, h.name, life_in(h.dir), reason) }
             if e is .Over { let _ = try std.sys.Fs.remove_tree(h.dir) }
-            for i in 0..peers.len() {
-                while flush(peers[i].line, mut peers[i].out) && peers[i].out.bytes.len() > 0 { let _ = wait([peers[i].line], [TO_WRITE], 1000i32) }
-                leave(peers[i].line)
-            }
-            return e
+            return Finished { how: e, peers }
         }
 
         // What goes out
@@ -573,7 +619,7 @@ priv fn attend(h: Held, door: std.os.Fd, control: std.os.Fd, mut from_guest: Inb
         }
     }
     for p in peers { leave(p.line) }
-    .Over
+    Finished { how: .Over, peers: [] }
 }
 
 /// Input, its end, or a new size for a command that nobody waits for. Why not,
@@ -609,8 +655,8 @@ priv fn words_of(body: [u8]) -> str {
 }
 
 /// Why the machine could not be saved, or nothing. A paused one stands still then.
-priv fn saved(h: Held, d: Doing, snapshot: str) -> Option<str> needs { Stay } {
-    try { keep_state(h, d, snapshot)?; .None } catch {
+priv fn saved(h: Held, mut d: Doing, mut to_guest: Queue, mut from_guest: Inbox, snapshot: str) -> Option<str> needs { Stay } {
+    try { keep_state(h, mut d, mut to_guest, mut from_guest, snapshot)?; .None } catch {
         Refused { why } => .Some(why.clone()),
         std.sys.IoError { kind, path } => .Some("$path: ${kind.message()}"),
     }
@@ -625,9 +671,17 @@ priv fn kept_disk(name: str, as_name: str, synced: bool) -> str needs { Stay } {
     }
 }
 
+/// Seals the saved memory, and writes down what it cannot be used without.
+priv fn make_whole(file: str, work: str, mut d: Doing, from_guest: Inbox) needs { Stay } fails { std.sys.IoError } {
+    seal_snapshot(file)?
+    let said = std.text.to_hex(not_taken(from_guest))
+    d.unread = if said.is_empty() || !seal_snapshots_on() { said } else { seal(said)? }
+    std.sys.Fs.write_atomic(std.path.join(work, "jobs.json"), std.bytes.of_str(std.json.encode(d)))?
+}
+
 /// Writes the machine to its own folder, or with a name to a snapshot. It takes
 /// its place only once it is whole.
-priv fn keep_state(h: Held, d: Doing, snapshot: str) needs { Stay } fails { Refused, std.sys.IoError } {
+priv fn keep_state(h: Held, mut d: Doing, mut to_guest: Queue, mut from_guest: Inbox, snapshot: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let pausing = snapshot.is_empty()
     let to = if pausing { h.dir.clone() } else { named(snapshots(), snapshot)? }
     if !pausing && there(to) { fail Refused { why: "there is a snapshot $snapshot already" } }
@@ -646,19 +700,21 @@ priv fn keep_state(h: Held, d: Doing, snapshot: str) needs { Stay } fails { Refu
     }
     if !pausing {
         note(work, h.kind)?
-        note_jobs(work, d)
         let rules = std.path.join(h.dir, "egress.json")
         if there(rules) { std.sys.Fs.write_atomic(std.path.join(work, "egress.json"), std.sys.Fs.read(rules)?)? }
     }
+    if !all_read(h.line, mut to_guest, mut from_guest, 30_000) { fail Refused { why: "the machine does not take what was sent to it, so it was not saved" } }
     let log = zeros(4096)
     let log_n: u64 = 0
     if Machine.save(std.bytes.of_str(file), mut log, mut log_n) != 0i32 {
         fail Refused { why: "the machine could not be saved. ${std.text.from_utf8_lossy(log[0..log_n])}" }
     }
     // A successful save stops the guest until the keeper exits or resumes it.
-    let sealed = try seal_snapshot(file)
-    if sealed is .Err(_) && !Machine.go_on() { fail Refused { why: "the saved memory could not be sealed and the machine could not resume" } }
-    sealed?
+    // What it said before that is on this side of the line, and goes along.
+    while wait([h.line], [TO_READ], 20i32)[0] != 0u8 && hear(h.line, mut from_guest) {}
+    let ready = try make_whole(file, work, mut d, from_guest)
+    if ready is .Err(_) && !Machine.go_on() { fail Refused { why: "the saved memory could not be made ready and the machine could not resume" } }
+    ready?
     linux_idle_reclaim(file)
     if pausing {
         let moved = try std.sys.Fs.rename(file, std.path.join(h.dir, "state"))
