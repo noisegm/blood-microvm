@@ -15,6 +15,8 @@ priv struct Way {
     sent: u64 = 0
     /// The connection outward, or -1.
     out: i32 = -1i32
+    /// Nonzero while the relay is waiting for its own TCP handshake.
+    connect_until: i64 = 0i64
     /// The line to the process that makes the connection, or -1, and whether it
     /// has said what came of it.
     asking: i32 = -1i32
@@ -425,17 +427,51 @@ priv fn lookup(p: Policy, asked: [u8]) -> Vec<u8> needs { std.sys.Dns } {
     out
 }
 
-/// A connection made by the routes, to an address: it is allowed if the address
-/// is, or one of the names that were looked up for it.
-priv fn routed(dir: str, me: str, ip: u32, port: u16, names: std.Map<str, Vec<str>>) -> (i32, str, Vet) needs { Out } {
+/// Keep direct TCP sockets in the relay. A child can exit before the Mac
+/// completes the handoff of its newly connected socket. Use the same poll
+/// loop for the handshake so a slow destination cannot stall other streams.
+priv fn routed(dir: str, me: str, id: u64, ip: u32, port: u16, names: std.Map<str, Vec<str>>) -> Option<Way> needs { Out } {
     let p = policy_in(dir)
     let host = std.sys.Ipv4Addr.text(std.sys.Ipv4Addr.from_bits(ip))
+    let transform = false
     for n in names.get("$ip") ?? [] {
         if !may_go(p, name_on(n, port), ip) { continue }
         host = n.clone()
-        if port == 443u16 && !rule_name(p, n).is_empty() { let (fd, why) = opened(dir, me, p, n, ""); return (fd, why, .No) }
+        if port == 443u16 && !rule_name(p, n).is_empty() { transform = true; break }
     }
-    dial_at(dir, p, host, ip, port)
+    if !may_go(p, name_on(host, port), ip) { return .None }
+    if transform || p.egressProxy is .Some(_) {
+        // Proxy negotiation and TLS helpers can block, unlike a direct dial.
+        let end: Vec<i32> = [-1i32]
+        let child = Door.part(mut end)
+        if child < 0i32 { return .None }
+        if child == 0i32 {
+            if transform {
+                let (fd, _) = opened(dir, me, p, host, "")
+                hand_over(end[0], Began { on: fd, vet: .No })
+            } else {
+                let (fd, _, vet) = dial_at(dir, p, host, ip, port)
+                hand_over(end[0], Began { on: fd, vet })
+            }
+        }
+        return .Some(Way { id, asking: end[0] })
+    }
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.from_bits(ip), port }
+    let made = try std.sys.Net.connect_start(addr)
+    let (fd, pending): (std.os.Fd, bool) = match move made {
+        .Ok(.Connected { fd }) => (move fd, false),
+        .Ok(.InProgress { fd }) => (move fd, true),
+        .Err(_) => return .None,
+    }
+    let until = if pending { std.sys.Clock.wall().ns + 10_000_000_000i64 } else { 0i64 }
+    .Some(Way { id, out: std.os.into_raw(move fd), connect_until: until, vet: vet_for(p, ip, port) })
+}
+
+priv fn connected(raw: i32) -> bool needs { std.os.Libc, std.sys.Net } {
+    let fd: std.os.Fd = std.os.from_raw(raw)
+    let done = try std.sys.Net.connect_finish(fd)
+    let _ = std.os.into_raw(move fd)
+    done is .Ok(_)
 }
 
 /// A socket for datagrams to one address, or -1. For pings it is the kind a
@@ -534,6 +570,7 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
         for w in ways {
             if w.asking >= 0i32 { fds.push(w.asking); wants.push(TO_READ); continue }
             fds.push(w.out)
+            if w.connect_until != 0i64 { wants.push(TO_WRITE); continue }
             wants.push((if read_out && !w.held && !w.last { TO_READ } else { 0u8 }) | (if w.vet is .No && w.sent < w.asked.len() { TO_WRITE } else { 0u8 }))
         }
         for l in looks { fds.push(l.from); wants.push(TO_READ) }
@@ -546,6 +583,15 @@ pub fn egress(name: str, me: str) needs { Out } fails { Refused, std.sys.IoError
         if (ready[0] & TO_READ) != 0u8 && !hear(cmd.line, mut cmd.box) && cmd.box.at >= cmd.box.held.len() { break }
         for i in 0..ways.len() {
             let now = ready[i + 1u64]
+            if ways[i].connect_until != 0i64 {
+                if now == 0u8 && std.sys.Clock.wall().ns < ways[i].connect_until { continue }
+                ways[i].connect_until = 0i64
+                if now == 0u8 || !connected(ways[i].out) {
+                    back.push_bytes(piece(99u8, ways[i].id, []).view_of())
+                    ways[i].over = true
+                } else { pass_out(dir, mut ways[i], mut back, waits) }
+                continue
+            }
             if now == 0u8 { continue }
             if ways[i].asking >= 0i32 { came_of(dir, mut ways[i], mut back, waits); continue }
             if ways[i].out < 0i32 { continue }
@@ -668,9 +714,9 @@ priv fn pass_out(dir: str, mut w: Way, mut back: std.bytes.Bytes, waits: bool) n
 
 /// Bytes for a connection that is made or being made.
 priv fn onward(dir: str, mut w: Way, mut back: std.bytes.Bytes, waits: bool, body: [u8]) needs { Out } {
-    if w.asking < 0i32 && !(w.vet is .No) { w.asked.push_bytes(body); pass_out(dir, mut w, mut back, waits); return }
+    if w.connect_until == 0i64 && w.asking < 0i32 && !(w.vet is .No) { w.asked.push_bytes(body); pass_out(dir, mut w, mut back, waits); return }
     let from: u64 = 0
-    if w.asking < 0i32 && w.asked.is_empty() {
+    if w.connect_until == 0i64 && w.asking < 0i32 && w.asked.is_empty() {
         let went = Door.offer(w.out, body)
         if went < 0i64 {
             back.push_bytes(piece(99u8, w.id, []).view_of())
@@ -698,19 +744,15 @@ priv fn set_out(dir: str, me: str, mut w: Way, mut back: std.bytes.Bytes) needs 
 /// One piece from the machine: `o` a new connection, `d` bytes, `c` its end,
 /// `t` a connection made by the routes, `s` no more for now, `g` go on. `u` (UDP)
 /// and `i` (a ping) go to send_loose, `q` (a name lookup) to look_up, and `v`
-/// says that the machine knows `s` and `g`. A connection is made in a process of
-/// its own: a host that does not answer holds up no other.
+/// says that the machine knows `s` and `g`. Direct dials and helper processes
+/// are both polled without blocking the other streams.
 priv fn heard(dir: str, me: str, mut ways: Vec<Way>, mut back: std.bytes.Bytes, names: std.Map<str, Vec<str>>, waits: bool, kind: u8, id: u64, body: [u8]) needs { Out } {
     if kind == 116u8 {
         if body.len() != 6u64 || ways.len() >= WAYS { back.push_bytes(piece(99u8, id, []).view_of()); return }
-        let end: Vec<i32> = [-1i32]
-        let child = Door.part(mut end)
-        if child == 0i32 {
-            let ip = (body[0].to_u32() << 24u32) | (body[1].to_u32() << 16u32) | (body[2].to_u32() << 8u32) | body[3].to_u32()
-            let (fd, _, vet) = routed(dir, me, ip, (body[4].to_u16() << 8u16) | body[5].to_u16(), names)
-            hand_over(end[0], Began { on: fd, vet })
-        }
-        if child < 0i32 { back.push_bytes(piece(99u8, id, []).view_of()) } else { ways.push(Way { id, asking: end[0] }) }
+        let ip = (body[0].to_u32() << 24u32) | (body[1].to_u32() << 16u32) | (body[2].to_u32() << 8u32) | body[3].to_u32()
+        let port = (body[4].to_u16() << 8u16) | body[5].to_u16()
+        if routed(dir, me, id, ip, port, names) is .Some(w) { ways.push(w.clone()) }
+        else { back.push_bytes(piece(99u8, id, []).view_of()) }
         return
     }
     if kind == 111u8 {
