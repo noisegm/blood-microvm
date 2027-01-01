@@ -123,6 +123,31 @@ test("a paused machine uses no memory and goes on where it was, with the time of
   assert.notEqual(b.probe("one", "random"), first);
 });
 
+test("failed sealing leaves the guest responsive and removes temporary memory", (t) => {
+  const b = box(t);
+  const home = b.env.MICROVM_HOME;
+  const machine = join(home, "machines", "one");
+  Object.assign(b.env, { MICROVM_ROOT: home, MICROVM_SECRET: "", MICROVM_SEAL_SNAPSHOTS: "true" });
+  b.ok("start", "one", "--dir", b.folder("w"));
+  b.probe("one", "write", "/tmp/kept");
+  // An existing invalid key makes sealing fail after the hypervisor has stopped the guest.
+  const key = join(home, "secret-key");
+  writeFileSync(key, "invalid");
+  for (const args of [["pause", "one"], ["snapshot", "one", "copy"]]) {
+    const result = b.vm(...args);
+    assert.notEqual(result.code, 0);
+    assert.match(result.err, /secret-key/);
+    assert.equal(existsSync(join(machine, "state.new")), false);
+    assert.equal(existsSync(join(home, "snapshots", "copy.new")), false);
+    assert.equal(b.probe("one", "read", "/tmp/kept"), "from the guest\n");
+  }
+  rmSync(key);
+  b.ok("pause", "one");
+  b.ok("resume", "one");
+  assert.equal(existsSync(join(machine, "state.open")), false);
+  assert.equal(b.probe("one", "read", "/tmp/kept"), "from the guest\n");
+});
+
 test("copies of a snapshot start with its programs and files, and go their own way", (t) => {
   const b = box(t);
   const w = b.folder("w"),

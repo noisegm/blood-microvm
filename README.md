@@ -32,6 +32,8 @@ MICROVM_VMM_BIN=/absolute/path/to/vmon microvm vmm --help
 
 Only vmm uses this setting. The external backend owns the guest and its isolation. Without this setting the Blood backend rejects unsupported flags including --remote-fs. The Linux x86 keeper now uses QEMU file migration for experimental RAM snapshots. The QMP test checks a running guest counter across a QEMU restart. The full keeper and two-host migration still need Linux validation. Mac migrations cold-boot from disk.
 
+**Use disposable guests for Linux cluster moves.** The receiving host claims ownership before it tries to resume the guest. If restore fails, the cluster can discard the source copy. Use compatible CPUs and QEMU versions, configure the same `MICROVM_SECRET` on both hosts before saving, and keep an independent backup. The default key is local to each host.
+
 The [component manual](tools/microvm/README.md) includes optional integrations from the original development environment. Those programs and services are separate from this source release.
 
 ## License and attribution
