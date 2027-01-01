@@ -472,10 +472,14 @@ priv fn unpack_into(machine: str, packed: str, plain: str, to: str, me: str, inp
         from = plain.clone()
     }
     if !input.is_empty() {
-        let archive = std.path.join(input, "archive")
+        // Reusing a path on virtiofs can expose the preceding layer's size.
+        // Each packed file already has its own index, even after gunzip.
+        let leaf = std.path.file_name(packed) ?? "layer"
+        let archive = std.path.join(input, leaf)
         std.sys.Fs.rename(from, archive)?
-        words[0] = "\x01unpack-file"
-        let reader = command_in(machine, Order { words, user: "root", folder: "/" }, me)?
+        let read: Vec<str> = ["\x01unpack-file", to.clone(), "/dev/.microvm-input/$leaf"]
+        if words.len() > 2 { read.push("zstd") }
+        let reader = command_in(machine, Order { words: read, user: "root", folder: "/" }, me)?
         defer { leave(reader.line) }
         while !reader.over { ahead_of(mut reader, 0)? }
         std.sys.Fs.remove(archive)?

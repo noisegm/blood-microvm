@@ -86,7 +86,7 @@ async function registry(t, change = {}) {
     ),
   );
   const layers = [add(gzipSync(one)), add(two)];
-  if (change.extraLayer) layers.push(add(change.extraLayer));
+  for (const layer of change.extraLayers ?? []) layers.push(add(layer));
   const manifest = Buffer.from(JSON.stringify({ config, layers }));
   const index = Buffer.from(
     JSON.stringify({
@@ -185,6 +185,24 @@ test("an image is pulled once, layer over layer, and runs as it says", { skip },
   assert.equal(JSON.parse(await r.ok("images", "--json"))[0].of, r.name);
 });
 
+test("a larger layer immediately after a small one retains its complete contents", { skip }, async (t) => {
+  const layer = (text) => {
+    const dir = mkdtempSync(join(base, "replace-"));
+    writeFileSync(join(dir, "marker"), text);
+    const tar = execFileSync("tar", [
+      "--format", "ustar", "--uid", "0", "--gid", "0", "-b", "1", "-cf", "-", "-C", dir, "marker",
+    ], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    return gzipSync(tar);
+  };
+  const large = "larger layer".repeat(1408);
+  const r = await registry(t, { extraLayers: [layer("small"), layer(large)] });
+  await r.ok("pull", r.name);
+  const text = await r.ok(
+    "run", "--dir", join(r.top, "w"), "--image", r.name, "--", "/probe", "read", "/marker",
+  );
+  assert.equal(sha(text), sha(large));
+});
+
 test("pull preserves data across a large gzip layer", { skip }, async (t) => {
   // Sparse inputs keep the fixture small. Ustar expands the holes, so the
   // guest receives 128 MiB of padding through the real archive input channel.
@@ -211,7 +229,7 @@ test("pull preserves data across a large gzip layer", { skip }, async (t) => {
   let size = 0;
   for await (const chunk of unpacked) size += chunk.length;
   assert.ok(size > 128 * 1024 * 1024);
-  const r = await registry(t, { extraLayer, timeout: 180_000 });
+  const r = await registry(t, { extraLayers: [extraLayer], timeout: 180_000 });
   t.after(async () => {
     // A timed-out pull can leave its unpacking machine running.
     const machines = join(r.top, "h", "machines");

@@ -2198,11 +2198,11 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1can-run") && w[1]) return can_run(w[1]);
   if (!strcmp(w[0], "\1give") && w[1]) { size_t n = strlen(w[1]); if (n > 4000) return 1; memcpy(path, w[1], n + 1); while (n > 1 && path[n - 1] == '/') path[--n] = 0; return give(path, n, n); }
   if (!strcmp(w[0], "\1take") && w[1] && w[1][0] && w[2] && w[3]) return take(w[1], w[2], w[3], w[4] != 0);
-  if (!strcmp(w[0], "\1unpack-file") && w[1]) {
-    int fd = open("/dev/.microvm-input/archive", RDONLY | CLOEXEC);
+  if (!strcmp(w[0], "\1unpack-file") && w[1] && w[2]) {
+    int fd = open(w[2], RDONLY | CLOEXEC);
     if (fd < 0 || dup2(fd, 0) < 0) return 1;
     close(fd);
-    return unpack_archive(w[1], w[2] != 0);
+    return unpack_archive(w[1], w[3] != 0);
   }
   if (!strcmp(w[0], "\1unpack") && w[1]) return unpack_archive(w[1], w[2] != 0);
   if (!strcmp(w[0], "\1folder") && w[1]) { folders_to(w[1]); return !is_folder(w[1]); }
