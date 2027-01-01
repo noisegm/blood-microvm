@@ -67,7 +67,7 @@ priv fn quoted_value(head: str, name: str) -> str {
 /// An upload may come packed.
 priv struct Unpacking { on: bool, gzip: std.compress.gzip.Decoder }
 
-priv fn draw(mut c: Conn, mut u: Unpacking, mut held: std.bytes.Bytes, mut taken: u64) needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
+priv fn draw(mut c: Conn, mut u: Unpacking, mut held: std.bytes.Bytes, mut taken: u64) needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
     if c.body_over { fail wrong("the form is cut short") }
     let (piece, whole) = body_piece(mut c)
     if !whole { fail wrong("the upload broke off") }

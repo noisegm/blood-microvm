@@ -45,14 +45,14 @@ priv fn frame(kind: u8, channel: u8, body: [u8]) -> Vec<u8> {
 
 /// Lines are plain numbers, as they come and go in one long loop. Each is opened
 /// by `call` or `meet` and closed by `leave`.
-priv fn send(to: i32, kind: u8, body: [u8]) -> bool needs { std.sys.Net } {
+priv fn send(to: i32, kind: u8, body: [u8]) -> bool needs { std.os.Libc, std.sys.Net } {
     let fd: std.os.Fd = std.os.from_raw(to)
     let went = try std.sys.Net.send(fd, frame(kind, 0u8, body).view_of())
     let _ = std.os.into_raw(move fd)
     went is .Ok(_)
 }
 
-priv fn leave(who: i32) needs { std.sys.Net } {
+priv fn leave(who: i32) needs { std.os.Libc, std.sys.Net } {
     if who >= 0i32 { let _ = try std.sys.Net.close(std.os.from_raw(who)) }
 }
 
@@ -61,7 +61,7 @@ priv fn call(path: str) -> Option<i32> needs { std.sys.Unix } {
     match move there { .Ok(fd) => .Some(std.os.into_raw(move fd)), .Err(_) => .None }
 }
 
-priv fn without_waiting(who: i32) needs { std.sys.Net } {
+priv fn without_waiting(who: i32) needs { std.os.Libc, std.sys.Net } {
     let fd: std.os.Fd = std.os.from_raw(who)
     let _ = try std.sys.Net.set_nonblocking(fd, true)
     let _ = std.os.into_raw(move fd)
@@ -73,7 +73,7 @@ priv struct Queue { bytes: std.bytes.Bytes }
 priv fn queue() -> Queue { Queue { bytes: std.bytes.Bytes.new() } }
 
 /// Sends what the other side takes now. False when it has left.
-priv fn flush(to: i32, mut q: Queue) -> bool needs { std.sys.Net } {
+priv fn flush(to: i32, mut q: Queue) -> bool needs { std.os.Libc, std.sys.Net } {
     let fd: std.os.Fd = std.os.from_raw(to)
     let fine = true
     while q.bytes.len() > 0 {
@@ -91,7 +91,7 @@ priv fn flush(to: i32, mut q: Queue) -> bool needs { std.sys.Net } {
 priv struct Inbox { held: Vec<u8> = [], at: u64 = 0, bad: bool = false }
 
 /// Takes in what is there. False when the other side has left.
-priv fn hear(from: i32, mut b: Inbox) -> bool needs { std.sys.Net } {
+priv fn hear(from: i32, mut b: Inbox) -> bool needs { std.os.Libc, std.sys.Net } {
     let into = std.bytes.Bytes.new()
     let fd: std.os.Fd = std.os.from_raw(from)
     let went = try std.sys.Net.recv_upto(fd, mut into, 262_144)
@@ -138,7 +138,7 @@ priv fn wait(fds: [i32], wants: [u8], ms: i32) -> Vec<u8> needs { Machine } {
 priv const HELLO: str = "==microvm-service=="
 
 /// Passes over what comes on a line up to HELLO; false if it does not come.
-priv fn past_hello(from: i32, mut b: Inbox, ms: i64) -> bool needs { std.sys.Net, std.sys.Clock, Machine } {
+priv fn past_hello(from: i32, mut b: Inbox, ms: i64) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } {
     let end = std.sys.Clock.wall().ns + ms * 1_000_000
     let mark = std.bytes.of_str(HELLO)
     while true {
@@ -156,7 +156,7 @@ priv fn past_hello(from: i32, mut b: Inbox, ms: i64) -> bool needs { std.sys.Net
 }
 
 /// The next frame, if it comes within `ms`.
-priv fn answer(from: i32, mut b: Inbox, ms: i64) -> Option<Frame> needs { std.sys.Net, std.sys.Clock, Machine } {
+priv fn answer(from: i32, mut b: Inbox, ms: i64) -> Option<Frame> needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } {
     let end = std.sys.Clock.wall().ns + ms * 1_000_000
     while true {
         if next_frame(mut b) is .Some(f) { return .Some(f) }

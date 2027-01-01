@@ -33,9 +33,9 @@ priv fn opened_file(path: str) -> i32 needs { std.sys.Fs } fails { std.sys.IoErr
     std.os.into_raw(std.sys.Fs.open(path, .ReadWriteCreate)?)
 }
 
-priv fn shut_file(raw: i32) needs { std.sys.Fs } { let _ = try std.sys.Fs.close(std.os.from_raw(raw)) }
+priv fn shut_file(raw: i32) needs { std.os.Libc, std.sys.Fs } { let _ = try std.sys.Fs.close(std.os.from_raw(raw)) }
 
-priv fn cut_to(raw: i32, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn cut_to(raw: i32, size: u64) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let fd: std.os.Fd = std.os.from_raw(raw)
     let cut = try std.sys.Fs.truncate(fd, size)
     let _ = std.os.into_raw(move fd)
@@ -43,14 +43,14 @@ priv fn cut_to(raw: i32, size: u64) needs { std.sys.Fs } fails { std.sys.IoError
 }
 
 /// On the disk itself (`.Stable`), or before what is written next (`.Ordered`).
-priv fn sync_file(raw: i32, how: std.os.SyncMode) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn sync_file(raw: i32, how: std.os.SyncMode) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let fd: std.os.Fd = std.os.from_raw(raw)
     let went = try std.sys.Fs.sync(fd, how)
     let _ = std.os.into_raw(move fd)
     if went is .Err(e) { fail e.clone() }
 }
 
-priv fn read_whole(raw: i32, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn read_whole(raw: i32, at: u64, len: u64) -> Vec<u8> needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let into = std.bytes.Bytes.new()
     let fd: std.os.Fd = std.os.from_raw(raw)
     let failed: Option<std.sys.IoError> = .None
@@ -65,7 +65,7 @@ priv fn read_whole(raw: i32, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } 
     out
 }
 
-priv fn write_whole(raw: i32, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn write_whole(raw: i32, at: u64, bytes: [u8]) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let fd: std.os.Fd = std.os.from_raw(raw)
     let failed: Option<std.sys.IoError> = .None
     let done = 0u64
@@ -79,7 +79,7 @@ priv fn write_whole(raw: i32, at: u64, bytes: [u8]) needs { std.sys.Fs } fails {
 
 /// Writes the parts of `disk` that are not zero into `into`, and says where each
 /// is.
-pub fn pack_disk(disk: str, into: str, key: str) -> Lazy needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn pack_disk(disk: str, into: str, key: str) -> Lazy needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let found = std.sys.Fs.stat(disk)?
     let d = Lazy { key: key.clone(), size: found.len }
     let from = opened_file(disk)?
@@ -131,7 +131,7 @@ priv fn open_remote(dir: str) -> Remote needs { Stay } fails { Refused, std.sys.
 }
 
 /// Notes that part `i` is here, after its bytes are safely on this disk.
-priv fn mark(mut r: Remote, i: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn mark(mut r: Remote, i: u64) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     sync_file(r.data, .Ordered)?
     r.have[i] = 1u8
     write_whole(r.marks, i, [1u8])?

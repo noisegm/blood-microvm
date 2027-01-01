@@ -299,7 +299,7 @@ priv fn node_answer(s: Server, mut c: Conn, r: Request, route: str, path: Vec<st
         "GET sandboxes/*/handover" => {
             let dir = node_paused(id)?
             let files: Vec<NodeFile> = []
-            for name in files_of(dir) {
+            for name in files_of(dir, "machines") {
                 if name == "moving" { continue }
                 let shown = if name.ends_with(".log") || name.ends_with(".jsonl") { name.clone() } else { "paused/$name" }
                 files.push(node_file(std.path.join(dir, name), shown)?)
@@ -309,7 +309,7 @@ priv fn node_answer(s: Server, mut c: Conn, r: Request, route: str, path: Vec<st
         "GET sandboxes/*/handover/**" => {
             let dir = node_paused(id)?
             let name = path[path.len() - 1u64].clone()
-            if !files_of(dir).contains(name) { fail missing("there is no such file") }
+            if !files_of(dir, "machines").contains(name) { fail missing("there is no such file") }
             return send_extents(mut c, std.path.join(dir, name))?
         },
         "DELETE sandboxes/*/paused" => {
@@ -356,7 +356,7 @@ priv fn node_answer(s: Server, mut c: Conn, r: Request, route: str, path: Vec<st
             let b = node_artifact_of(id)?
             let top = match path[3] { "image" => images(), "snapshot" => snapshots(), _ => fail missing("there is no such file") }
             let dir = named(top, b.templateID)?
-            if path.len() != 5u64 || !files_of(dir).contains(path[4]) { fail missing("there is no such file") }
+            if path.len() != 5u64 || !files_of(dir, path[3]).contains(path[4]) { fail missing("there is no such file") }
             let at = std.path.join(dir, path[4])
             return if r.param("sparse") == "true" { send_extents(mut c, at)? } else { send_part(mut c, r, at)? }
         },
@@ -758,7 +758,7 @@ priv fn node_file(at: str, shown: str) -> NodeFile needs { std.sys.Fs } fails { 
 }
 
 /// The bytes of a file from `from` to before `to`, after a head that told how many.
-priv fn send_stretch(mut c: Conn, fd: std.os.Fd, from: u64, to: u64) -> bool needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+priv fn send_stretch(mut c: Conn, fd: std.os.Fd, from: u64, to: u64) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
     let at = from
     while at < to {
         let into = std.bytes.Bytes.new()
@@ -812,7 +812,7 @@ priv fn node_manifest(s: Server, id: str) -> NodeManifest needs { Serving } fail
     let files: Vec<NodeFile> = []
     for part in ["image", "snapshot"] {
         let dir = named_or_empty(if part == "image" { images() } else { snapshots() }, b.templateID)
-        for name in files_of(dir) { files.push(node_file(std.path.join(dir, name), "$part/$name")?) }
+        for name in files_of(dir, part) { files.push(node_file(std.path.join(dir, name), "$part/$name")?) }
     }
     NodeManifest { info: node_artifact(s, b), files }
 }

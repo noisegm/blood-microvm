@@ -160,7 +160,7 @@ priv struct Stage {
     args: Vec<str> = []
 }
 
-pub struct Build { pub context: str, pub file: str, pub args: Vec<str>, pub target: str, pub size: u64, pub fresh: bool, pub me: str, pub guarded: bool = false, pub login: str = "" }
+pub struct Build { pub context: str, pub file: str, pub args: Vec<str>, pub target: str, pub size: u64, pub fresh: bool, pub me: str, pub no_network: bool = false, pub guarded: bool = false, pub login: str = "" }
 
 pub fn build(b: Build, name: str) needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     let to = named(images(), name)?
@@ -230,12 +230,12 @@ priv fn stage_of(stages: Vec<Stage>, name: str) -> Option<u64> {
 }
 
 /// The machine of a stage, started when it is first needed.
-priv fn machine_for(mut s: Stage, me: str, guarded: bool) -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
+priv fn machine_for(mut s: Stage, b: Build) -> str needs { Stay, std.sys.Tty } fails { Refused, std.sys.IoError } {
     if s.machine.is_empty() {
         let name = "build-${random_letters(16u64)}"
-        let k = Kind { disk: s.disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 4096, cpus: 4, mac: new_mac()?, quiet: true }
-        if guarded { guard(mut k) }
-        begin(name, k, me)?
+        let k = Kind { disk: s.disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 4096, cpus: 4, mac: if b.no_network { "" } else { new_mac()? }, quiet: true }
+        if b.guarded { guard(mut k) }
+        begin(name, k, b.me)?
         s.machine = name
     }
     s.machine.clone()
@@ -303,7 +303,7 @@ priv fn step(b: Build, work: str, l: Line, first: Vec<str>, without: Without, mu
             stages[n].image.folder = at.clone()
             let what = "folder $at"
             if !to_do(b, l, what, mut stages[n]) { return }
-            let m = machine_for(mut stages[n], b.me, b.guarded)?
+            let m = machine_for(mut stages[n], b)?
             let code = exec(m, Order { words: ["\x01folder", at.clone()], user: "root", folder: "/" }, false, 60u32, b.me)?
             done(b, l, what, code, mut stages[n])?
         },
@@ -316,9 +316,11 @@ priv fn step(b: Build, work: str, l: Line, first: Vec<str>, without: Without, mu
             let words = if l.body.is_empty() { listed_words(rest, stages[n].shell) } else { let w = stages[n].shell.clone(); w.push(l.body.clone()); w }
             let env = vars.clone()
             let user = if !named_so.is_empty() { named_so.clone() } else if stages[n].image.user.is_empty() { "root" } else { stages[n].image.user.clone() }
-            let key = "run $user $folder ${std.json.encode(env)} ${std.json.encode(words)}"
+            // Do not satisfy a disconnected RUN with a networked step's cached disk.
+            let mode = if b.no_network { "run-offline" } else { "run" }
+            let key = "$mode $user $folder ${std.json.encode(env)} ${std.json.encode(words)}"
             if !to_do(b, l, key, mut stages[n]) { return }
-            let m = machine_for(mut stages[n], b.me, b.guarded)?
+            let m = machine_for(mut stages[n], b)?
             let code = exec(m, Order { words: words.clone(), user: user.clone(), folder: if folder.is_empty() { "/" } else { folder.clone() }, env: env.clone() }, false, 0u32, b.me)?
             if code != 0u8 && flags.contains("--base") { fail Refused { why: "the base image could not be made ready (exit code $code): it has no /bin/sh, or lacks a program that this needs. The log of the build says which." } }
             done(b, l, key, code, mut stages[n])?
@@ -394,7 +396,7 @@ priv fn copy_step(b: Build, work: str, l: Line, without: Without, vars: Vec<str>
             let leaf = std.path.file_name(path) ?? "file"
             let what = "copy $unpacking $to $owner $leaf ${hex_end(h)}"
             if !to_do(b, l, what, mut stages[n]) { continue }
-            let m = machine_for(mut stages[n], b.me, b.guarded)?
+            let m = machine_for(mut stages[n], b)?
             let code = if unpacking {
                 let c = std.path.join(work, "archive")
                 if !Machine.clone(std.bytes.of_str(real), std.bytes.of_str(c)) { let _ = std.sys.Fs.copy_file_with(real, c, std.sys.CopyOptions {})? }
@@ -445,9 +447,9 @@ priv fn copy_across(b: Build, l: Line, from: str, path: str, to: str, owner: str
     let leaf = std.path.file_name(std.text.trim_matches(whole, "/")) ?? "file"
     let what = "across ${source.image.key} $whole $to $owner"
     if !to_do(b, l, what, mut stages[n]) { return }
-    let m = machine_for(mut stages[n], b.me, b.guarded)?
+    let m = machine_for(mut stages[n], b)?
     let other = Stage { name: "", image: source.image.clone(), disk: source.disk.clone() }
-    let a = machine_for(mut other, b.me, b.guarded)?
+    let a = machine_for(mut other, b)?
     defer { quietly_stop(a) }
     let give = command_in(a, Order { words: ["\x01give", whole.clone()], user: "root", folder: "/" }, b.me)?
     defer { leave(give.line) }

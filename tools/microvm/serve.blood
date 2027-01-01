@@ -373,7 +373,7 @@ priv fn route(s: Server, mut c: Conn, r: Request) -> Reply needs { Serving } fai
 }
 
 /// The request's JSON body.
-priv fn read_json<T: std.Json + std.Clone>(mut c: Conn) -> T needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
+priv fn read_json<T: std.Json + std.Clone>(mut c: Conn) -> T needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
     let body = body_all(mut c, MOST_JSON)?
     let text = std.text.from_utf8_lossy(body.view_of())
     let made = try std.json.decode<T>(if std.text.trim(text).is_empty() { "{}" } else { text })

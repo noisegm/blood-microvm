@@ -179,7 +179,7 @@ priv fn login_form(status: u16, next: str, email: str, said: str) -> Reply {
     html_page(status, SIGN_IN, "<p>${in_html(said)}</p><form method=\"post\" action=\"/docs/api/cli\"><input type=\"hidden\" name=\"next\" value=\"${in_html(next)}\"><p><label>Email <input name=\"email\" type=\"email\" autocomplete=\"username\" value=\"${in_html(email)}\" required></label></p><p><label>Password <input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label></p><button>Sign in</button></form>")
 }
 
-priv fn form_body(mut c: Conn) -> std.Map<str, str> needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
+priv fn form_body(mut c: Conn) -> std.Map<str, str> needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
     let body = body_all(mut c, 16_384u64)?
     form_of(std.text.from_utf8_lossy(body.view_of()))
 }

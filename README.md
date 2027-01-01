@@ -12,7 +12,7 @@ People and coding agents are welcome here. You can help without booting a guest.
 
 ## Build
 
-Blood 0.0.23 and an Apple Silicon Mac or an x86-64 Linux host. On macOS, install Xcode command line tools and the Rust target `aarch64-unknown-linux-musl` for its linker and musl library. On Linux, install a C compiler, static libc, GNU coreutils and QEMU. Get the pinned compiler from [Blood releases](https://github.com/anomalyco/blood/releases). Run commands from the repository root. The first build may fetch locked dependencies.
+Blood 0.0.30 and an Apple Silicon Mac or an x86-64 Linux host. On macOS, install Xcode command line tools and the Rust target `aarch64-unknown-linux-musl` for its linker and musl library. On Linux, install a C compiler, static libc, GNU coreutils and QEMU. Get the pinned compiler from [Blood releases](https://github.com/anomalyco/blood/releases). Put it on your PATH as `blood` or set `BLOOD_30` to its absolute path. Run commands from the repository root. The first build may fetch locked dependencies.
 
 ```sh
 bash build.sh
@@ -32,7 +32,7 @@ MICROVM_VMM_BIN=/absolute/path/to/vmon microvm vmm --help
 
 Only vmm uses this setting. The external backend owns the guest and its isolation. Without this setting the Blood backend rejects unsupported flags including --remote-fs. The Linux x86 keeper now uses QEMU file migration for experimental RAM snapshots. The QMP test checks a running guest counter across a QEMU restart. The full keeper and two-host migration still need Linux validation. Mac migrations cold-boot from disk.
 
-**Use disposable guests for Linux cluster moves.** The receiving host claims ownership before it tries to resume the guest. If restore fails, the cluster can discard the source copy. Use compatible CPUs and QEMU versions, configure the same `MICROVM_SECRET` on both hosts before saving, and keep an independent backup. The default key is local to each host.
+**Use disposable guests for Linux cluster moves.** The receiver rejects driver-only destinations and mismatched CPU architectures before pausing the source. It still claims ownership before attempting restore. If restore fails, the cluster can discard the source copy. Use compatible CPUs, acceleration modes and QEMU versions. Cluster members derive their sealing key from the cluster secret by default. If you override `MICROVM_SECRET`, use the same value on every member before saving. Keep an independent backup.
 
 The [component manual](tools/microvm/README.md) includes optional integrations from the original development environment. Those programs and services are separate from this source release.
 

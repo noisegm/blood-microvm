@@ -20,7 +20,9 @@ import { test } from "node:test";
 import { gzipSync } from "node:zlib";
 
 const here = dirname(fileURLToPath(import.meta.url)),
-  BIN = join(here, "microvm");
+  BIN = process.env.MICROVM_BIN ?? join(here, "microvm");
+const network = process.env.MICROVM_TEST_BUILD_NETWORK ?? "default";
+const networkArgs = network === "default" ? [] : ["--network", network];
 const mke2fs = [
   "/opt/homebrew/opt/e2fsprogs/sbin/mke2fs",
   "/usr/local/opt/e2fsprogs/sbin/mke2fs",
@@ -195,7 +197,7 @@ test("what is not what its hash says, or not for this machine, is refused", { sk
   );
 });
 
-test("a recipe is built, and only what changed is done again", { skip }, async (t) => {
+test(`a recipe is built, and only what changed is done again (network: ${network})`, { skip }, async (t) => {
   const r = await registry(t);
   const ctx = join(r.top, "ctx");
   mkdirSync(join(ctx, "files/skip"), { recursive: true });
@@ -214,15 +216,31 @@ test("a recipe is built, and only what changed is done again", { skip }, async (
         `USER web\nWORKDIR /files\nENTRYPOINT ["/probe"]\nCMD ["env", "SAID"]\n${tail}`,
     );
   recipe();
-  const build = (...more) => r.vm("build", ctx, "--as", "mine", "--arg", `BASE=${r.name}`, ...more);
+  // The host pulls from our local registry. The stage only runs /probe.
+  const build = (...more) =>
+    r.vm("build", ctx, "--as", "mine", ...networkArgs, "--arg", `BASE=${r.name}`, ...more);
+  const invalid = await r.vm("build", ctx, "--as", "mine", "--network", "invalid");
+  assert.notEqual(invalid.code, 0);
+  assert.match(invalid.err, /--network must be default or none/);
   const run = (...w) => r.ok("run", "--dir", join(r.top, "w"), "--image", "mine", ...w);
   const first = await build();
   assert.equal(first.code, 0, first.err);
   assert.equal(await run(), "hello there\n/files\n");
   assert.deepEqual(names(await run("--", "/probe", "list", "/files")), ["a"]);
   assert.equal(await run("--", "/probe", "read", "/got/it"), "from the guest\n");
-  const kept = async (...more) => ((await build(...more)).err.match(/\(kept\)/g) ?? []).length;
+  const kept = async (...more) => {
+    const result = await build(...more);
+    assert.equal(result.code, 0, result.err);
+    return (result.err.match(/\(kept\)/g) ?? []).length;
+  };
   assert.equal(await kept(), 5);
+  if (network === "default") {
+    // Switching modes must rerun the command even when its inputs are identical.
+    const isolated = await build("--network", "none");
+    assert.equal(isolated.code, 0, isolated.err);
+    assert.match(isolated.err, /\[5\] RUN /);
+    assert.doesNotMatch(isolated.err, /\[5\] RUN .*\(kept\)/);
+  }
   assert.equal(await kept("--fresh"), 0);
   writeFileSync(join(ctx, "files/skip/b"), "changed\n");
   assert.equal(await kept(), 5);
@@ -254,7 +272,8 @@ test("a build can start its service, and is saved once that is ready", { skip },
     join(ctx, "Dockerfile"),
     `FROM ${r.name}\nUSER root\nCOPY --from=${r.name} /probe /bin/sh\nWORKDIR /\n`,
   );
-  const build = (start) => r.vm("build", ctx, "--as", "up", "--start", start, "--ready", "ready");
+  const build = (start) =>
+    r.vm("build", ctx, "--as", "up", ...networkArgs, "--start", start, "--ready", "ready");
   const bad = await build("both");
   assert.equal(bad.code, 125);
   assert.match(bad.err, /both ended with 3 before it was ready/);

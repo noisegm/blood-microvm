@@ -51,6 +51,16 @@ has sudo, unless the SDK is older than 2.3.0; and a `fromTemplate` build that se
 no start or ready command runs those of the template it is from. `MICROVM_MIRROR=HOST` is asked first for Docker Hub's images that need
 no login. ECR and Google were only tried against stand-ins of what they answer.
 
+Use `microvm build . --as app --network none` for recipes that need no guest
+network. This omits the adapter on every stage and during `--start` and
+`--ready`. The host can still fetch base images from the registry. The
+default behavior is unchanged. Cached RUN results are separate for each mode.
+
+The local registry tests run with the default guest network. On a Mac with
+the guest kernel and `mke2fs`, run `node --test images.test.mjs`. To run
+the same fixtures without guest DHCP, use
+`MICROVM_TEST_BUILD_NETWORK=none node --test images.test.mjs`.
+
 A build starts one machine for each stage and keeps the disk after every step, so
 the next build goes on from the first step that changed. `--prune` throws these
 away. Known are FROM (also stages), RUN (also `<<END`), COPY and ADD of files,
@@ -714,7 +724,10 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
   `/admin/cluster` with every member, an hour of samples of their capacity and
   the last fifty changes of the members, and `POST /admin/sandboxes/ID/migrate
   {"nodeID":"…"}`, which moves one as draining does, to the named server or to
-  one with room.
+  one with room. The receiver checks the source architecture and refuses
+  driver-only destinations before export. A Linux move can still lose the
+  source copy if the receiver claims ownership and then fails to restore.
+  Keep an independent backup and test with disposable guests.
 - Members' messages are signed with the secret, and requests between servers
   carry a proof made from it, but nothing is encrypted: use a private network or
   a tunnel.
@@ -738,7 +751,7 @@ microvm serve --cluster-listen 10.0.0.4:7100 --cluster-secret-file secret --role
 
 ## Setup
 
-On x86-64 Linux use Blood 0.0.23, a C compiler with static libc, GNU
+On x86-64 Linux use Blood 0.0.30, a C compiler with static libc, GNU
 coreutils and QEMU. Run `bash build.sh` to build `./microvm` with its
 embedded Linux init. The [Linux keeper](#use-a-linux-guest-with-the-keeper)
 takes a local x86 kernel. The kernel download described below targets arm64.
@@ -815,8 +828,10 @@ The provider's lifetime limit also applies during boot.
 
 The guest exec server verifies each grant. The bridge passes the provider's
 frames unchanged, including the guest clock update. The default provider
-still uses `vmon`. Shared checkouts (`--remote-fs`) are rejected. The Linux
-stand-in refuses `vmm` because it runs host processes.
+still uses `vmon`. The native bridge rejects shared checkouts (`--remote-fs`).
+To use them, set `MICROVM_VMM_BIN` to the absolute path of a trusted Vibemon
+executable. That executable handles the entire `vmm` invocation. The Linux
+stand-in refuses native `vmm` because it runs host processes.
 
 To test the bridge after building, set `HSM_VMON_KERNEL` to the arm64 Linux
 kernel and `HSM_GUEST_EXECD` to the static Linux arm64 Company OS exec server.

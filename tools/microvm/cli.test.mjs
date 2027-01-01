@@ -152,7 +152,7 @@ test("a missing program, a bad kernel and a folder that is too wide are refused"
   const missing = run(["--dir", b.dir, "--", "/work/none"]);
   assert.equal(missing[0], 127);
   assert.match(missing[1], /cannot run \/work\/none/);
-  for (const dir of [homedir(), "/", "/Users"])
+  for (const dir of [homedir(), "/", resolve(homedir(), "..")])
     assert.match(run(["--dir", dir, "--", "x"])[1], /holds your home folder/);
   assert.match(
     run(["--dir", b.dir, "--", "x"], { MICROVM_KERNEL: "/nowhere" })[1],

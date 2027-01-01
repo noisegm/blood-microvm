@@ -1028,14 +1028,28 @@ priv struct Folder {
 }
 
 /// The plain files of a folder of a machine or an image.
-priv fn files_of(dir: str) -> Vec<str> needs { std.sys.Fs } {
+priv fn files_of(dir: str, kind: str = "") -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     for e in std.sys.Fs.list(dir) ?? [] {
+        // A restore or interrupted save can leave plaintext memory here.
+        if (kind == "machines" || kind == "snapshot") && (e.name == "state.open" || e.name == "state.new") { continue }
         let what = try std.sys.Fs.stat(std.path.join(dir, e.name))
         // Sockets and locks belong to this host.
         if what is .Ok(x) && x.kind is .File && e.name != "waking" && e.name != "nbd.lock" && e.name != "moving" && e.name != "routed" { out.push(e.name.clone()) }
     }
     out
+}
+
+test "only committed memory is offered for machine transfers" {
+    provide { std.sys.Fs = std.sys.SystemFs, std.sys.Env = std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("mv-transfer")?
+        defer { let _ = try dir.close() }
+        for name in ["state", "state.new", "state.open"] { std.sys.Fs.write(dir.join(name)?, [1u8])? }
+        let root = std.path.parent(dir.join("state")?) ?? ""
+        assert(files_of(root, "machines") == ["state"])
+        assert(files_of(root, "snapshot") == ["state"])
+        assert(files_of(root, "images").len() == 3u64)
+    }
 }
 
 priv fn folder_for(kind: str, id: str) -> str needs { Stay } fails { Wrong, Refused } {
@@ -1227,7 +1241,7 @@ priv fn put_away(s: Server, id: str) -> Folder needs { Serving } fails { Wrong, 
         if doing(id) is .Some(_) { pause_disk(id, s.me)? }
     }
     std.sys.Fs.write_atomic(std.path.join(dir, "moving"), std.bytes.of_str(if running { "running" } else { "paused" }))?
-    Folder { names: files_of(dir), running, home: main_home(), team: current_team() }
+    Folder { names: files_of(dir, "machines"), running, home: main_home(), team: current_team() }
 }
 
 /// Enters the team that has the sandbox here; false when none has it.
@@ -1248,6 +1262,10 @@ priv const MOVE_MS: u64 = 20_000u64
 priv fn adopt(s: Server, id: str, from: str) needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let st = cluster_now()?
     let m = member_named(st, from) ?? fail missing("there is no node $from")
+    // An explicit destination bypasses automatic placement. Reject it before
+    // asking the source to pause or hand over the only copy of the guest.
+    let target = member_named(st, s.node_id) ?? fail missing("this node is not in the cluster")
+    if !can_receive(m.arch, target) { fail Wrong { status: 409u16, why: "moving $id requires a worker with the source architecture" } }
     let _ = named(machines(), id)?
     if enter_holder(id) { enter(""); fail Wrong { status: 409u16, why: "$id is here already" } }
     let note = "${s.node_id} $from"
@@ -1335,12 +1353,22 @@ priv fn evacuate(s: Server, st: Answer, id: str, owner: str) needs { Serving } f
     }
 }
 
-/// The node a sandbox leaves, and those of another architecture, which cannot
-/// start its disk.
+priv fn can_receive(arch: str, target: Member) -> bool {
+    target.role != "driver" && (arch.is_empty() || target.arch == arch)
+}
+
+test "migration requires a node that can run the source architecture" {
+    assert(can_receive("x86_64", Member { role: "both", arch: "x86_64" }))
+    assert(can_receive("aarch64", Member { role: "node", arch: "aarch64" }))
+    assert(!can_receive("x86_64", Member { role: "driver", arch: "x86_64" }))
+    assert(!can_receive("x86_64", Member { role: "node", arch: "aarch64" }))
+}
+
+/// Exclude the source and any member that cannot run its guests.
 priv fn not_for(st: Answer, owner: str) -> Vec<str> {
     let out: Vec<str> = [owner.clone()]
     let arch = match member_named(st, owner) { .Some(m) => m.arch.clone(), .None => "" }
-    for m in st.members { if !arch.is_empty() && m.arch != arch { out.push(m.id.clone()) } }
+    for m in st.members { if !can_receive(arch, m) { out.push(m.id.clone()) } }
     out
 }
 
@@ -1355,7 +1383,7 @@ priv fn node_api(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply nee
     defer { enter("") }
     if get && what == "list" {
         let dir = folder_for(r.param("in"), r.param("id"))?
-        let out = Folder { names: files_of(dir), home: main_home() }
+        let out = Folder { names: files_of(dir, r.param("in")), home: main_home() }
         if r.param("in") == "machines" {
             if kind_in(dir) is .Some(k) { out.cpus = k.cpus.to_u64(); out.memory = k.memory }
             let ends = life_in(dir).ends
@@ -1366,7 +1394,7 @@ priv fn node_api(s: Server, mut c: Conn, r: Request, seg: Vec<str>) -> Reply nee
     if get && what == "file" {
         let dir = folder_for(r.param("in"), r.param("id"))?
         let name = r.param("name")
-        if !files_of(dir).contains(name) { fail missing("there is no file $name") }
+        if !files_of(dir, r.param("in")).contains(name) { fail missing("there is no file $name") }
         return send_sparse(mut c, std.path.join(dir, name))?
     }
     if r.method != "POST" || seg.len() != 4u64 { fail missing("there is no such address") }

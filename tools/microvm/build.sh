@@ -11,7 +11,7 @@ bash build-native.sh
 # A failed build leaves the program of the last one, so that one goes first.
 rm -f microvm
 # BLOOD_DB puts the build cache elsewhere, for a disk that is short of room.
-"${BLOOD_23:-blood}" ${BLOOD_DB:+--db "$BLOOD_DB"} build microvm.main -o microvm
+"${BLOOD_30:-blood}" ${BLOOD_DB:+--db "$BLOOD_DB"} build microvm.main -o microvm
 if [[ $(uname) == Darwin ]]; then
   codesign --force --sign - --entitlements entitlements.plist microvm
 fi

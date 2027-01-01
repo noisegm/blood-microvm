@@ -292,7 +292,7 @@ test "gossip seeds use their own port and leave cluster addresses intact" {
 
 // The line between members -------------------------------------------------------
 
-priv fn send_to_address(mut c: Core, to: str, said: Msg) needs { std.sys.Net, std.sys.Clock } {
+priv fn send_to_address(mut c: Core, to: str, said: Msg) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let addr = socket_of(to) ?? return
     let m = said.clone()
     c.seq += 1u64
@@ -312,7 +312,7 @@ priv fn send_to_address(mut c: Core, to: str, said: Msg) needs { std.sys.Net, st
     let _ = std.os.into_raw(move fd)
 }
 
-priv fn send_member(mut c: Core, to: str, move m: Msg) needs { std.sys.Net, std.sys.Clock } {
+priv fn send_member(mut c: Core, to: str, move m: Msg) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let p = c.peers.get_cloned(to) ?? return
     if p.info.addrs.is_empty() { return }
     // The address that works, if one of them is known to; else they are tried
@@ -357,7 +357,7 @@ priv fn members_of(c: Core, now: u64) -> Vec<Member> {
     out
 }
 
-priv fn beat(mut c: Core) needs { std.sys.Net, std.sys.Clock } {
+priv fn beat(mut c: Core) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let now = now_ms()
     let known: Vec<Member> = []
     // One that is gone is not passed on, or it would never be forgotten.
@@ -544,7 +544,7 @@ priv fn apply_cmd(mut c: Core, index: u64, cmd: Cmd) -> Answer {
     }
 }
 
-priv fn answer_waiting(mut c: Core, w: Asker, a: Answer) needs { std.sys.Net, std.sys.Clock } {
+priv fn answer_waiting(mut c: Core, w: Asker, a: Answer) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     if !w.member.is_empty() {
         send_member(mut c, w.member, Msg { kind: "reply", id: w.id.clone(), answer: a.clone() })
     }
@@ -659,7 +659,7 @@ priv fn flush_log(mut c: Core, mut lines: Vec<Talk>) needs { std.sys.Net, std.sy
 }
 
 /// What the other member lacks, as far as one datagram holds.
-priv fn replicate(mut c: Core, to: str) needs { std.sys.Net, std.sys.Clock } {
+priv fn replicate(mut c: Core, to: str) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let p = c.peers.get_cloned(to) ?? return
     if p.next <= c.base {
         // It is behind what the log holds: it gets the snapshot, in parts.
@@ -683,7 +683,7 @@ priv fn replicate(mut c: Core, to: str) needs { std.sys.Net, std.sys.Clock } {
     send_member(mut c, to, Msg { kind: "append", term: c.meta.term, leader: c.me.id.clone(), index: p.next - 1u64, prev_term: term_at(c, p.next - 1u64), commit: c.commit, entries })
 }
 
-priv fn replicate_all(mut c: Core) needs { std.sys.Net, std.sys.Clock } {
+priv fn replicate_all(mut c: Core) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     for v in voters_of(c) { if v != c.me.id { replicate(mut c, v) } }
 }
 
@@ -1059,7 +1059,7 @@ priv fn tells_of_others(c: Core) -> bool {
 }
 
 /// Tells everyone that this member stops, so that they need not wait to see it.
-priv fn say_left(mut c: Core) needs { std.sys.Net, std.sys.Clock } {
+priv fn say_left(mut c: Core) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let ids: Vec<str> = []
     for k in c.peers.keys_view() { ids.push(k.clone()) }
     for id in ids { send_member(mut c, id, Msg { kind: "left", member: c.me.clone() }) }
@@ -1092,7 +1092,7 @@ priv fn take_request(mut c: Core, mut lines: Vec<Talk>, i: u64) needs { std.sys.
     client_ask(mut c, cmd.clone(), Asker { line: fd, until: now_ms() + ASK_MS }, mut lines)
 }
 
-priv fn udp_at(listen: str) -> i32 needs { std.sys.Net } fails { Refused, std.sys.IoError } {
+priv fn udp_at(listen: str) -> i32 needs { std.os.Libc, std.sys.Net } fails { Refused, std.sys.IoError } {
     let addr = socket_of(listen) ?? fail Refused { why: "a cluster address is IP:PORT, not $listen" }
     let fd = std.sys.Net.socket(.V4, .Datagram)?
     let bound = try std.sys.Net.bind(fd, addr)
@@ -1108,7 +1108,7 @@ priv fn listener_at(listen: str) -> i32 needs { std.sys.Net } fails { Refused, s
     std.os.into_raw(move fd)
 }
 
-priv fn accept_line(door: i32, resp: bool, mut lines: Vec<Talk>) needs { std.sys.Net, std.sys.Unix } {
+priv fn accept_line(door: i32, resp: bool, mut lines: Vec<Talk>) needs { std.os.Libc, std.sys.Net, std.sys.Unix } {
     let listening: std.os.Fd = std.os.from_raw(door)
     // Only the protocol's door is one of the network.
     let new = if resp { try std.sys.Net.accept(listening) } else { try std.sys.Unix.accept(listening) }

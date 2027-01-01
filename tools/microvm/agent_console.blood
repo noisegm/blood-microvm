@@ -51,7 +51,7 @@ priv fn agent_vm(kernel: str, initrd: str, cmdline: str, cpus: u32, memory: u64,
 
 /// One outstanding chunk per direction. Neither side may make a blocked
 /// writer consume unbounded memory, or delay noticing that the owner left.
-priv fn console_bridge(host: i32, guest: i32, parent: i32) needs { Machine, std.sys.Net } {
+priv fn console_bridge(host: i32, guest: i32, parent: i32) needs { std.os.Libc, Machine, std.sys.Net } {
     without_waiting(host)
     without_waiting(guest)
     let request = queue()
@@ -66,7 +66,7 @@ priv fn console_bridge(host: i32, guest: i32, parent: i32) needs { Machine, std.
     }
 }
 
-priv fn console_read(from: i32, mut q: Queue) -> bool needs { std.sys.Net } {
+priv fn console_read(from: i32, mut q: Queue) -> bool needs { std.os.Libc, std.sys.Net } {
     let fd = std.os.from_raw(from)
     let got = try std.sys.Net.recv_upto(fd, mut q.bytes, 4096u64)
     let _ = std.os.into_raw(move fd)

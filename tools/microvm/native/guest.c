@@ -251,7 +251,9 @@ static int ask_address(int s, byte *mac, int what, const byte *mine, const byte 
   }
   memcpy(m + n, "\x37\x03\x01\x03\x06\xff", 6);
   byte to[16] = {2, 0, 0, 67, 255, 255, 255, 255};
-  for (int tries = 0; tries < 4; tries++) {
+  // A new virtual adapter may take several seconds to receive its first offer.
+  // Allow 8.4 seconds per exchange, within the keeper's 30-second boot timeout.
+  for (int tries = 0; tries < 12; tries++) {
     sendto(s, m, 300, 0, to, 16);
     struct { int fd; short events, revents; } w = {s, IN, 0};
     while (poll(&w, 1, 700) > 0) {

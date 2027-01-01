@@ -36,27 +36,27 @@ priv fn fault_reply(status: u16, why: str) -> Reply {
     json_reply(if status == 408u16 { 504u16 } else if status == 520u16 { 500u16 } else { status }, Fault { code: code_name(status), message: why.clone() })
 }
 
-priv fn start_stream(mut c: Conn) -> bool needs { std.sys.Net } { begin_answer(mut c, 200u16, "application/connect+json", .None, []) }
+priv fn start_stream(mut c: Conn) -> bool needs { std.os.Libc, std.sys.Net } { begin_answer(mut c, 200u16, "application/connect+json", .None, []) }
 
-priv fn stream_message<T: std.Json>(mut c: Conn, value: T) -> bool needs { std.sys.Net } {
+priv fn stream_message<T: std.Json>(mut c: Conn, value: T) -> bool needs { std.os.Libc, std.sys.Net } {
     send_chunk(mut c, envelope(0u8, std.json.encode(value)).view_of())
 }
 
 /// Ends a stream, well or with what went wrong.
-priv fn end_stream(mut c: Conn, status: u16, why: str) needs { std.sys.Net } {
+priv fn end_stream(mut c: Conn, status: u16, why: str) needs { std.os.Libc, std.sys.Net } {
     let ending = Ending { error: if status == 0u16 { .None } else { .Some(Fault { code: code_name(status), message: why.clone() }) } }
     let _ = send_chunk(mut c, envelope(END_OF_STREAM, std.json.encode(ending)).view_of())
     let _ = end_chunks(mut c)
 }
 
 /// A stream that fails before it says anything.
-priv fn failed_stream(mut c: Conn, status: u16, why: str) -> Reply needs { std.sys.Net } {
+priv fn failed_stream(mut c: Conn, status: u16, why: str) -> Reply needs { std.os.Libc, std.sys.Net } {
     if start_stream(mut c) { end_stream(mut c, status, why) }
     done_reply()
 }
 
 /// The one message that opens a stream.
-priv fn stream_request<T: std.Json + std.Clone>(mut c: Conn) -> T needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
+priv fn stream_request<T: std.Json + std.Clone>(mut c: Conn) -> T needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
     let body = body_all(mut c, MOST_JSON)?
     let n = envelope_length(body.view_of()) ?? fail wrong("the stream has no message")
     if body.len() < n + 5u64 { fail wrong("the message is cut short") }

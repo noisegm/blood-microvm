@@ -65,13 +65,13 @@ pub fn unescaped(text: str) -> str {
 
 /// Takes in more of what the other side sends. False when it has left, or said
 /// nothing for `ms`.
-priv fn more(mut c: Conn, ms: i64) -> bool needs { std.sys.Net, std.sys.Clock, Machine } {
+priv fn more(mut c: Conn, ms: i64) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } {
     receive_while(mut c, ms, 0i32)
 }
 
 // Retire idle keep-alive sockets on the next poll when the listener exits.
 // Otherwise pooled clients can select a stale socket after a restart.
-priv fn receive_while(mut c: Conn, ms: i64, listener: i32) -> bool needs { std.sys.Net, std.sys.Clock, Machine } {
+priv fn receive_while(mut c: Conn, ms: i64, listener: i32) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } {
     let end = std.sys.Clock.wall().ns + ms * 1_000_000
     while true {
         if listener != 0i32 && Machine.parent() != listener { return false }
@@ -92,7 +92,7 @@ priv fn receive_while(mut c: Conn, ms: i64, listener: i32) -> bool needs { std.s
 }
 
 /// The next line, without its end.
-priv fn line_of(mut c: Conn) -> Option<str> needs { std.sys.Net, std.sys.Clock, Machine } {
+priv fn line_of(mut c: Conn) -> Option<str> needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } {
     while true {
         let view = c.held.view_of()
         for i in 0..view.len() {
@@ -109,7 +109,7 @@ priv fn line_of(mut c: Conn) -> Option<str> needs { std.sys.Net, std.sys.Clock, 
 }
 
 /// The next request, or nothing when there is none that can be answered.
-pub fn read_request(mut c: Conn, listener: i32) -> Option<Request> needs { std.sys.Net, std.sys.Clock, Machine } {
+pub fn read_request(mut c: Conn, listener: i32) -> Option<Request> needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } {
     if c.held.len() == 0u64 && !receive_while(mut c, 60_000, listener) { return .None }
     let first = line_of(mut c) ?? return .None
     let words = std.text.split(first, " ")
@@ -145,7 +145,7 @@ pub fn read_request(mut c: Conn, listener: i32) -> Option<Request> needs { std.s
 
 /// The next part of the request body; nothing at its end. False in `.1` when it
 /// broke off.
-pub fn body_piece(mut c: Conn) -> (std.bytes.Bytes, bool) needs { std.sys.Net, std.sys.Clock, Machine } {
+pub fn body_piece(mut c: Conn) -> (std.bytes.Bytes, bool) needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } {
     let none = std.bytes.Bytes.new()
     if c.body_over { return (none, true) }
     if c.chunked && c.left == 0u64 {
@@ -172,7 +172,7 @@ pub fn body_piece(mut c: Conn) -> (std.bytes.Bytes, bool) needs { std.sys.Net, s
 }
 
 /// The whole body, if it is no longer than `most`.
-pub fn body_all(mut c: Conn, most: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
+pub fn body_all(mut c: Conn, most: u64) -> Vec<u8> needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } fails { Wrong } {
     let all: Vec<u8> = []
     while !c.body_over {
         let (piece, whole) = body_piece(mut c)
@@ -183,7 +183,7 @@ pub fn body_all(mut c: Conn, most: u64) -> Vec<u8> needs { std.sys.Net, std.sys.
     all
 }
 
-pub fn raw_send(mut c: Conn, bytes: [u8]) -> bool needs { std.sys.Net } {
+pub fn raw_send(mut c: Conn, bytes: [u8]) -> bool needs { std.os.Libc, std.sys.Net } {
     let fd: std.os.Fd = std.os.from_raw(c.sock)
     let went = try std.sys.Net.send(fd, bytes)
     let _ = std.os.into_raw(move fd)
@@ -206,7 +206,7 @@ priv fn reason(status: u16) -> str {
 pub const ANY_SITE: str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: x-next-token, x-total-running, retry-after, content-disposition\r\n"
 
 /// The head of an answer. `length` none: it comes in chunks.
-pub fn begin_answer(mut c: Conn, status: u16, kind: str, length: Option<u64>, more_headers: Vec<str>) -> bool needs { std.sys.Net } {
+pub fn begin_answer(mut c: Conn, status: u16, kind: str, length: Option<u64>, more_headers: Vec<str>) -> bool needs { std.os.Libc, std.sys.Net } {
     // What was not read cannot be passed over, so the connection ends.
     if !c.body_over { c.open = false }
     let head = "HTTP/1.1 $status ${reason(status)}\r\nContent-Type: $kind\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
@@ -218,7 +218,7 @@ pub fn begin_answer(mut c: Conn, status: u16, kind: str, length: Option<u64>, mo
     raw_send(mut c, std.bytes.of_str("$head\r\n"))
 }
 
-pub fn send_chunk(mut c: Conn, bytes: [u8]) -> bool needs { std.sys.Net } {
+pub fn send_chunk(mut c: Conn, bytes: [u8]) -> bool needs { std.os.Libc, std.sys.Net } {
     if bytes.len() == 0u64 { return true }
     let size: u64 = bytes.len()
     let head = ""
@@ -231,10 +231,10 @@ pub fn send_chunk(mut c: Conn, bytes: [u8]) -> bool needs { std.sys.Net } {
     raw_send(mut c, all.view_of())
 }
 
-pub fn end_chunks(mut c: Conn) -> bool needs { std.sys.Net } { raw_send(mut c, std.bytes.of_str("0\r\n\r\n")) }
+pub fn end_chunks(mut c: Conn) -> bool needs { std.os.Libc, std.sys.Net } { raw_send(mut c, std.bytes.of_str("0\r\n\r\n")) }
 
 /// Whether the other side has hung up, without taking anything it sends.
-pub fn hung_up(mut c: Conn) -> bool needs { std.sys.Net, std.sys.Clock, Machine } {
+pub fn hung_up(mut c: Conn) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock, Machine } {
     if wait([c.sock], [TO_READ], 0i32)[0] == 0u8 { return false }
     !more(mut c, 1)
 }

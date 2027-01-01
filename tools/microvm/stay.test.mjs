@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import { connect } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test, { after } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 
@@ -407,8 +407,17 @@ test("a machine has a network only with --net, and each copy one of its own", (t
 
 test("the process that runs a machine is held by the Mac's sandbox", (t) => {
   const b = box(t);
+  // Exercise each denied path without relying on anyone's actual credentials.
+  b.env.HOME = realpathSync(mkdtempSync(join(b.top, "user-")));
+  const secrets = [".ssh/id", ".aws/credentials", ".gnupg/key", ".docker/config.json", ".netrc"]
+    .concat([".config/gh/hosts.yml", "Library/Keychains/key", ".git-credentials"])
+    .map((name) => join(b.env.HOME, name));
+  for (const path of secrets) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "fixture");
+  }
   b.ok("start", "jailed", "--dir", b.folder("w"), "--rw");
-  const [pid] = execFileSync("/usr/bin/pgrep", ["-f", "hold jailed$"]).toString().split("\n");
+  const pid = readFileSync(join(b.env.MICROVM_HOME, "machines/jailed/pid"), "utf8").trim();
   const held = "import ctypes,sys;print(ctypes.CDLL(None).sandbox_check(int(sys.argv[1]),None,0))";
   assert.equal(execFileSync("/usr/bin/python3", ["-c", held, pid]).toString().trim(), "1");
   // What it may not do, and what keeping this machine takes: 1 is refused.
@@ -441,9 +450,6 @@ for ask in sys.argv[2:]:
   };
   const mine = realpathSync(homedir());
   refused("file-write-create", [mine, join(mine, "Documents"), join(mine, ".zshrc")]);
-  const secrets = [".ssh", ".aws/credentials", ".gnupg", ".docker/config.json", ".netrc"]
-    .concat([".config/gh/hosts.yml", "Library/Keychains", ".git-credentials"])
-    .map((name) => join(mine, name));
   refused("file-read-data", secrets);
   const kept = realpathSync(b.env.MICROVM_HOME);
   assert.deepEqual(answers(pid, "file-write-create", [kept, "/private/tmp"]), ["0", "0"]);

@@ -74,11 +74,11 @@ priv fn policy_in(dir: str) -> Policy needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
-priv fn close_raw(fd: i32) needs { std.sys.Net } {
+priv fn close_raw(fd: i32) needs { std.os.Libc, std.sys.Net } {
     if fd >= 0i32 { let _ = try std.sys.Net.close(std.os.from_raw(fd)) }
 }
 
-priv fn send_raw(fd: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
+priv fn send_raw(fd: i32, bytes: [u8]) -> bool needs { std.os.Libc, std.sys.Net } {
     let held: std.os.Fd = std.os.from_raw(fd)
     let went = try std.sys.Net.send(held, bytes)
     let _ = std.os.into_raw(move held)
@@ -86,7 +86,7 @@ priv fn send_raw(fd: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
 }
 
 /// What came, or nothing when the other side is done.
-priv fn recv_raw(fd: i32) -> Vec<u8> needs { std.sys.Net } {
+priv fn recv_raw(fd: i32) -> Vec<u8> needs { std.os.Libc, std.sys.Net } {
     let into = std.bytes.Bytes.new()
     let held: std.os.Fd = std.os.from_raw(fd)
     let went = try std.sys.Net.recv_upto(held, mut into, 32_768)
@@ -112,7 +112,7 @@ priv fn connect_to(ip: u32, port: u16) -> Option<i32> needs { std.sys.Net } {
 }
 
 /// Exactly `n` bytes, for the few steps of SOCKS.
-priv fn take(fd: i32, n: u64) -> Option<Vec<u8>> needs { std.sys.Net, Machine } {
+priv fn take(fd: i32, n: u64) -> Option<Vec<u8>> needs { std.os.Libc, std.sys.Net, Machine } {
     let all: Vec<u8> = []
     while all.len() < n {
         if wait([fd], [TO_READ], 10_000i32)[0] == 0u8 { return .None }
@@ -127,7 +127,7 @@ priv fn take(fd: i32, n: u64) -> Option<Vec<u8>> needs { std.sys.Net, Machine } 
 }
 
 /// Asks a SOCKS5 proxy, which may want a name and password, for `ip:port`.
-priv fn through(fd: i32, u: Upstream, ip: u32, port: u16) -> bool needs { std.sys.Net, Machine } {
+priv fn through(fd: i32, u: Upstream, ip: u32, port: u16) -> bool needs { std.os.Libc, std.sys.Net, Machine } {
     let secret = !u.username.is_empty()
     let hello: Vec<u8> = [5u8, 1u8, if secret { 2u8 } else { 0u8 }]
     if !send_raw(fd, hello.view_of()) { return false }
