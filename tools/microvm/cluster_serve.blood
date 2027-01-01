@@ -158,7 +158,7 @@ priv fn cluster_now() -> Answer needs { Stay } fails { Wrong } {
 }
 
 priv fn store(move cmd: Cmd) -> Answer needs { Stay } fails { Wrong } {
-    let a = try { ask_member(cmd)? } catch { Refused { why } => fail Wrong { status: 503u16, why: why.clone() } }
+    let a = try { ask_store(cmd)? } catch { Refused { why } => fail Wrong { status: 503u16, why: why.clone() } }
     if !a.error.is_empty() { fail Wrong { status: 503u16, why: "the cluster's store: ${a.error}" } }
     a
 }

@@ -1351,6 +1351,32 @@ priv fn disk_free_mb() -> u64 needs { Stay } {
     (std.num.parse_u64(w[3]) ?? 0u64) / 1_024u64
 }
 
+// Only client_ask's two rejections before append are safe to resubmit.
+// A lost acknowledgement may represent a committed ownership change.
+priv fn rejected_before_append(error: str) -> bool {
+    error == "not the leader" || error == "there is no leader"
+}
+
+test "a store retry requires an explicit refusal before append" {
+    assert(rejected_before_append("not the leader"))
+    assert(rejected_before_append("there is no leader"))
+    assert(!rejected_before_append("not acknowledged: the leader changed"))
+    assert(!rejected_before_append("not acknowledged in time: there may be no majority"))
+    assert(!rejected_before_append(""))
+}
+
+/// Give a stale leader address one election interval to clear. A failed
+/// transport leaves the outcome unknown and returns directly to recovery.
+pub fn ask_store(cmd: Cmd) -> Answer needs { Stay } fails { Refused } {
+    let until = now_ms() + 2u64 * ELECTION_MS
+    let a = ask_member(cmd)?
+    while rejected_before_append(a.error) && now_ms() < until {
+        std.sys.Clock.sleep(std.time.millis(HEARTBEAT_MS.to_i64()))
+        a = ask_member(cmd)?
+    }
+    a
+}
+
 /// One request to the member of this host.
 pub fn ask_member(cmd: Cmd) -> Answer needs { Stay } fails { Refused } {
     let line = call(std.path.join(std.path.join(main_home(), "cluster"), "sock")) ?? fail Refused { why: "this server is not in a cluster" }

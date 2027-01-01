@@ -72,7 +72,7 @@ pub fn team_rel(name: str) -> str needs { std.sys.Env } {
 priv fn clustered() -> bool needs { std.sys.Fs, std.sys.Env } { there(std.path.join(cluster_dir(), "sock")) }
 
 priv fn shared_ask(move cmd: Cmd) -> Answer needs { Stay } fails { Refused } {
-    let a = ask_member(cmd)?
+    let a = ask_store(cmd)?
     if !a.error.is_empty() { fail Refused { why: "the cluster's store: ${a.error}" } }
     a
 }
