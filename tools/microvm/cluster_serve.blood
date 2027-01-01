@@ -1206,7 +1206,7 @@ priv fn held_here(dir: str) -> str needs { Stay } {
     ""
 }
 
-/// Puts a machine away ready to be taken. On Linux the portable RAM file moves
+/// Puts a machine away ready to be taken. On Linux the QEMU state file moves
 /// with the disk; on a Mac the memory stays and the machine cold-boots.
 priv fn put_away(s: Server, id: str) -> Folder needs { Serving } fails { Wrong, Refused, std.sys.IoError } {
     let dir = folder_for("machines", id)?
@@ -1216,10 +1216,10 @@ priv fn put_away(s: Server, id: str) -> Folder needs { Serving } fails { Wrong, 
     let running = doing(id) is .Some(_)
     if host_is_linux() {
         if running { pause(id)? }
-        let ram = std.path.join(dir, "state")
-        if there(ram) {
-            let packed = ram_pack(std.sys.Fs.read(ram)?, 4096u64)
-            std.sys.Fs.write_atomic(std.path.join(dir, "ram.portable"), packed)?
+        // The receiver opens "state" directly. Do not duplicate a multi-GB
+        // snapshot into a second file or silently lose a running guest.
+        if running && !there(std.path.join(dir, "state")) {
+            fail Wrong { status: 409u16, why: "$id has no saved memory for migration" }
         }
     } else {
         // One paused with its memory goes on once, to write its disk out.

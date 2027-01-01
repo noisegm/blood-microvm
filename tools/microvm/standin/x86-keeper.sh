@@ -21,5 +21,13 @@ inside cat /proc/cmdline | grep -F microvm_serial=1
 inside sh -c 'echo made-in-guest > /tmp/marker; /busybox cat /tmp/marker' | grep -x made-in-guest
 ./microvm cp --root kernel-test:/tmp/marker "$scratch/returned"
 grep -x made-in-guest "$scratch/returned"
+if [[ ${MICROVM_TEST_RAM:-0} == 1 ]]; then
+  before=$(inside cat /proc/sys/kernel/random/boot_id)
+  timeout 150 ./microvm pause kernel-test
+  timeout 150 ./microvm resume kernel-test
+  [[ -n "$before" && $(inside cat /proc/sys/kernel/random/boot_id) == "$before" ]]
+  inside cat /tmp/marker | grep -x made-in-guest
+  echo 'guest boot ID and tmpfs survived pause and resume'
+fi
 ./microvm stop kernel-test
 echo 'actual Linux keeper boot, commands and file transfer passed'

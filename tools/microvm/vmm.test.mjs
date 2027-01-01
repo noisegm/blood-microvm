@@ -50,3 +50,18 @@ test("vmm rejects checkout mounts, unsafe sockets and incomplete guest options",
   refused(["60", "--console-agent"], 125, /private socket directory/);
   assert.equal(readFileSync(socket, "utf8"), "keep me");
 });
+
+test("explicit vmon backend preserves remote-fs arguments, pipes and status", (t) => {
+  const dir = mkdtempSync("/tmp/vmm-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const backend = join(dir, "test backend");
+  writeFileSync(backend, '#!/bin/sh\n[ -z "$MICROVM_VMM_BIN" ] || exit 4\nprintf "%s\\n" "$@"\ncat\nexit 37\n');
+  chmodSync(backend, 0o700);
+  const args = ["vmm", "--remote-fs", "workspace:/tmp/my share:rw", "--console-agent"];
+  const r = spawnSync(bin, args, {
+    env: { PATH: "/bin:/usr/bin", MICROVM_VMM_BIN: backend },
+    input: "guest input", encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(r.status, 37, r.stderr);
+  assert.equal(r.stdout, args.join("\n") + "\nguest input");
+});

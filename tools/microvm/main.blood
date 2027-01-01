@@ -733,9 +733,27 @@ priv fn run(command: Command) -> u8 needs { Serving, std.sys.Dns } fails { Refus
     0u8
 }
 
+/// Use an explicitly selected Vibemon executable for the entire vmm command.
+/// Strip the selector in the child to prevent wrapper recursion.
+priv fn vmm_backend(exe: str, words: [str]) -> u8 needs { std.sys.Env, std.sys.Process } fails { Refused, std.sys.IoError } {
+    if !exe.starts_with("/") { fail Refused { why: "MICROVM_VMM_BIN must be an absolute path to vmon" } }
+    let cmd = std.sys.command(exe)
+    for word in words { std.sys.arg(mut cmd, word.clone()) }
+    let env: Vec<str> = []
+    for pair in std.sys.Env.vars() { if pair.0 != "MICROVM_VMM_BIN" { env.push("${pair.0}=${pair.1}") } }
+    cmd.env = .Some(env)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match child.close()?.status { .Code { code } => code, _ => 125 }
+}
+
 pub fn main() -> u8 needs { std.sys.Host } {
     provide { std.os.Libc, Machine, Door, Host } {
-        try { run(cli.parse<Cli>(std.os.args())?.command)? } catch {
+        try {
+            let words = std.os.args()
+            if !words.is_empty() && words[0] == "vmm" && std.sys.Env.var_non_empty("MICROVM_VMM_BIN") is .Some(exe) {
+                vmm_backend(exe, words)?
+            } else { run(cli.parse<Cli>(words)?.command)? }
+        } catch {
             Refused { why } => { std.sys.Stdio.eprintln("microvm: $why"); 125 },
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("microvm: $path: ${kind.message()}"); 125 },
             u => cli.report(u),

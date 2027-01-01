@@ -54,6 +54,9 @@ bool mv_alive(void) {
 }
 
 void mv_end(void) {
+#ifdef MICROVM_QMP
+  if (monitor_fd >= 0) { close(monitor_fd); monitor_fd = -1; }
+#endif
   if (!mv_alive()) return;
   // Linux QEMU and the test harness each start a new process group.
   if (kill(-guest, SIGKILL) < 0 && errno == ESRCH) kill(guest, SIGKILL);

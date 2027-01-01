@@ -880,11 +880,18 @@ Choose `MICROVM_X86_ACCEL=tcg` to emulate a CPU. A missing accelerator
 fails the start. `MICROVM_BUSYBOX` adds an optional static binary at
 `/busybox` for diskless guests. A local raw ext4 disk needs built-in
 virtio-blk, ext4 and overlayfs drivers. Use `--bare` to omit the host's
-working folder. Direct NICs, folder shares, RAM snapshots and memory
-ballooning are rejected in this backend. Run the real keeper check after
+working folder. Direct NICs, folder shares and memory ballooning are rejected in this backend.
+
+RAM snapshots use QEMU file migration over a private QMP socket. Use compatible
+QEMU versions, machine types and CPUs. Run `python3 qmp.test.py` from this
+directory to save and restore a live in-memory counter under TCG. The test
+uses QEMU, Python 3 and a C compiler. It does not require a Linux image.
+Cross-host moves still need validation with a real guest and its disk.
+
+Run the real keeper check after
 `bash build.sh` with
 `bash standin/x86-keeper.sh /path/to/bzImage /path/to/busybox-static`.
-It verifies boot, command output, file transfer and shutdown.
+It verifies boot, command output, file transfer and shutdown. Set MICROVM_TEST_RAM=1 to check the guest boot ID and tmpfs across a pause and resume.
 
 ### Linux SDK harness
 

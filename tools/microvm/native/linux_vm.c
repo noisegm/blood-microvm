@@ -1,6 +1,7 @@
 // Linux production backend. The host-process test implementation is linked
 // only by standin/build.sh in a separate build directory.
 #define _GNU_SOURCE
+#include "qmp.h"
 #include "linux_keeper.h"
 #include "qemu_linux.h"
 #include "linux_guest.inc"
@@ -25,9 +26,9 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
   const char *why = NULL;
   if (!accel || !*accel)
     why = "set MICROVM_X86_ACCEL to kvm or tcg";
-  else if (shares_n || mac_n || state_n || balloon || !kernel_n)
-    why = "the Linux x86 keeper requires --bare, no direct NIC, no saved RAM, no balloon and a Linux kernel";
-  else if (x86_start(accel, kernel, kernel_n, initrd, initrd_n, disk, disk_n, own_disk, cpus, memory_mib, line))
+  else if (shares_n || mac_n || balloon || !kernel_n)
+    why = "the Linux x86 keeper requires --bare, no direct NIC, no balloon and a Linux kernel";
+  else if (x86_start(accel, kernel, kernel_n, initrd, initrd_n, disk, disk_n, own_disk, cpus, memory_mib, state, state_n, line))
     why = "cannot start the Linux x86 keeper (use kvm or tcg, and local paths without commas)";
   if (!why) return 0;
   *log_n = snprintf((char *)log, log_cap, "%s", why);
@@ -35,11 +36,13 @@ int mv_start(const uint8_t *kernel, size_t kernel_n, const uint8_t *initrd, size
 }
 
 int mv_save(const uint8_t *path, size_t path_n, uint8_t *log, size_t log_cap, uint64_t *log_n) {
-  *log_n = snprintf((char *)log, log_cap, "the x86 keeper does not support RAM snapshots");
+  char file[PATH_MAX];
+  if (text_of(file, path, path_n) && qmp_save(file)) return 0;
+  *log_n = snprintf((char *)log, log_cap, "QEMU could not save guest RAM (requires file migration support)");
   return 1;
 }
 
-bool mv_go_on(void) { return false; }
+bool mv_go_on(void) { return qmp_resume(); }
 // Balloon and live volume requests are disabled when creating the machine.
 void mv_balloon(uint64_t mib) {}
 void mv_volumes(const uint8_t *list, size_t n) {}

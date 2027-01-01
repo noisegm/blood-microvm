@@ -4,6 +4,12 @@ Run a command in a disposable Linux guest or manage longer-lived sandboxes.
 
 Part of **[Stencil\[O-\]](https://github.com/noisegm/stencil-o)** · Source preview · Independent Blood port of [Vibemon](https://github.com/stencil-hq/vibemon)
 
+## Help us reach full parity
+
+People and coding agents are welcome here. You can help without booting a guest. Compare a flag, an error or an exit code and send the smallest case you find. A bug report, a failing test or a small fix is enough to get started.
+
+[Report a difference](https://github.com/noisegm/blood-microvm/issues/new?template=parity.md) · [Find an issue](https://github.com/noisegm/blood-microvm/issues) · [Send a pull request](CONTRIBUTING.md)
+
 ## Build
 
 Blood 0.0.23 and an Apple Silicon Mac or an x86-64 Linux host. On macOS, install Xcode command line tools and the Rust target `aarch64-unknown-linux-musl` for its linker and musl library. On Linux, install a C compiler, static libc, GNU coreutils and QEMU. Get the pinned compiler from [Blood releases](https://github.com/anomalyco/blood/releases). Run commands from the repository root. The first build may fetch locked dependencies.
@@ -18,7 +24,13 @@ The executable is also available as `blood-microvm`. On Apple Silicon, `microvm 
 
 ## Compatibility
 
-The `vmm` command supports a subset of upstream options and rejects `--remote-fs`. The production Linux x86 keeper cannot save or restore RAM. A Mac migration cold-boots from disk. Do not rely on memory-preserving migration.
+The native vmm command supports a subset of upstream options. For remote checkouts and other Vibemon-only flags, you can explicitly delegate the entire vmm invocation to a separate, trusted Vibemon executable.
+
+~~~sh
+MICROVM_VMM_BIN=/absolute/path/to/vmon microvm vmm --help
+~~~
+
+Only vmm uses this setting. The external backend owns the guest and its isolation. Without this setting the Blood backend rejects unsupported flags including --remote-fs. The Linux x86 keeper now uses QEMU file migration for experimental RAM snapshots. The QMP test checks a running guest counter across a QEMU restart. The full keeper and two-host migration still need Linux validation. Mac migrations cold-boot from disk.
 
 The [component manual](tools/microvm/README.md) includes optional integrations from the original development environment. Those programs and services are separate from this source release.
 
