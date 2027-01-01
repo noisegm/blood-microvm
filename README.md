@@ -22,6 +22,14 @@ microvm --help
 
 The executable is also available as `blood-microvm`. On Apple Silicon, `microvm kernel` fetches and checks the pinned guest kernel. On Linux, supply a local x86 kernel. See [setup and guest examples](tools/microvm/README.md#setup) before booting. Use disposable hosts for privileged test suites. The process-based test harness does not provide VM isolation.
 
+## Mac guest tests
+
+On Apple Silicon, install Node.js and e2fsprogs, then set `MICROVM_KERNEL` to the guest kernel or run `microvm kernel`. From the repository root, run `bash test-macos.sh` for all the Node suites or `bash test-macos.sh migration.test.mjs` for a local rollback and retry. The runner checks the signed executable and uses a temporary copy. On some Macs, running directly from Documents makes vmnet refuse to allocate a network. The network tests also need outbound access. Linux-only checks require a separate disposable host.
+
+Run `python3 tools/microvm/dhcp.test.py` with a C compiler to simulate prompt, delayed and missing DHCP replies. Guest startup gives the offer and acknowledgment a shared 20-second budget.
+
+The privileged cases in `tools/microvm/linux.test.mjs` need a disposable Linux machine with writable kernel settings. The harness uses sudo when needed. An ARM Linux guest exercises the host helpers and kernel controls. Testing KVM guest execution requires a compatible x86-64 host with access to `/dev/kvm`.
+
 ## Compatibility
 
 The native vmm command supports a subset of upstream options. For remote checkouts and other Vibemon-only flags, you can explicitly delegate the entire vmm invocation to a separate, trusted Vibemon executable.

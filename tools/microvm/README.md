@@ -947,7 +947,7 @@ full Linux suite for a disposable machine.
 
 On Apple Silicon run the Mac tests with
 
-    ./build.sh && MICROVM_KERNEL=... node --test *.test.mjs
+    ./build.sh && MICROVM_BIN="$PWD/microvm" MICROVM_KERNEL=... bash ../../test-macos.sh
 
 The migration regression uses two loopback members on Apple Silicon.
 It intentionally omits the destination kernel, checks that the source is

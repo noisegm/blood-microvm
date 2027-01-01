@@ -23,11 +23,14 @@ test(
       [
         "-c",
         `
-import ctypes, json, os, platform, sys
+import ctypes, errno, json, os, platform, sys
 lib = ctypes.CDLL(sys.argv[1])
 buf = ctypes.create_string_buffer(1024)
 size = lib.mv_host_probe(buf, len(buf))
 probe = json.loads(buf.raw[:size])
+# The name fits PATH_MAX by itself but the control file path does not.
+name = b"x" * (os.pathconf("/", "PC_PATH_MAX") - 1)
+assert lib.mv_cgroup_limit(name, len(name), 0) == -errno.EINVAL
 if platform.machine() == "x86_64" and os.access("/dev/kvm", os.R_OK | os.W_OK):
     assert lib.mv_kvm_probe() == 0
     assert lib.mv_kvm_vm_smoke() == 0
@@ -49,12 +52,17 @@ print(json.dumps(probe))
   },
 );
 
+// A minimal guest may already be root and have no sudo executable.
+function privileged(args, options) {
+  const [command, ...rest] = process.getuid() === 0 ? args : ["sudo", ...args];
+  return spawnSync(command, rest, options);
+}
+
 test(
-  "TAP, KSM and userfaultfd work under sudo on this Linux host",
+  "TAP, KSM and userfaultfd work with privileges on this Linux host",
   { skip: process.platform !== "linux" },
   () => {
-    const tap = spawnSync(
-      "sudo",
+    const tap = privileged(
       [
         "python3",
         "-c",
@@ -71,27 +79,26 @@ print("tap")
     assert.equal(tap.status, 0, tap.stderr);
     assert.match(tap.stdout, /tap/);
 
-    const ksm = spawnSync(
-      "sudo",
+    const ksm = privileged(
       [
         "sh",
         "-c",
-        "echo 1 > /sys/kernel/mm/ksm/run && cat /sys/kernel/mm/ksm/run && echo 0 > /sys/kernel/mm/ksm/run",
+        "f=/sys/kernel/mm/ksm/run; before=$(cat $f) || exit 1; trap 'echo $before > $f' EXIT; echo 1 > $f && cat $f",
       ],
       { encoding: "utf8" },
     );
     assert.equal(ksm.status, 0, ksm.stderr);
     assert.match(ksm.stdout, /1/);
 
-    const uffd = spawnSync(
-      "sudo",
+    const uffd = privileged(
       [
         "python3",
         "-c",
         `
-import ctypes
+import ctypes, platform
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
-fd = libc.syscall(323, 0)
+syscall_number = {"x86_64": 323, "aarch64": 282}[platform.machine()]
+fd = libc.syscall(syscall_number, 0)
 print(fd)
 `,
       ],
@@ -133,7 +140,7 @@ print(open(p, "rb").read()[0])
 
 test("conntrack table is readable", { skip: process.platform !== "linux" }, () => {
   assert.equal(existsSync("/proc/net/nf_conntrack"), true);
-  const ran = spawnSync("sudo", ["cat", "/proc/net/nf_conntrack"], { encoding: "utf8" });
+  const ran = privileged(["cat", "/proc/net/nf_conntrack"], { encoding: "utf8" });
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(typeof ran.stdout, "string");
 });
@@ -143,8 +150,7 @@ test(
   { skip: process.platform !== "linux" },
   () => {
     const before = readFileSync("/proc/sys/vm/nr_hugepages", "utf8").trim();
-    const ran = spawnSync(
-      "sudo",
+    const ran = privileged(
       [
         "sh",
         "-c",

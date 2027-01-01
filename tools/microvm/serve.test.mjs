@@ -1,11 +1,13 @@
 // The server, asked as E2B's own programs ask it. The official SDK is not on
 // this computer, so these are plain requests in its documented shapes.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash, createHmac, hkdfSync } from "node:crypto";
 import { existsSync, mkdirSync, statSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
+import { createServer as tcpServer } from "node:net";
+import { once } from "node:events";
 import { test } from "node:test";
 import { BIN, box, image, server, until } from "./box.mjs";
 
@@ -790,6 +792,63 @@ test("the page is the program's own, and may load nothing from elsewhere", async
   assert.doesNotMatch(rest, /https?:\/\/|innerHTML|eval\(/);
   assert.match((await get("/page.css")).text, /#screen/);
   assert.doesNotMatch(page.text + script, new RegExp(s.key));
+});
+
+// Exercise policy updates without depending on the public HTTP server below.
+// This SOCKS5 endpoint answers the request itself and never forwards traffic.
+test("network policy changes stop and restore requests to a local egress proxy", { skip }, async (t) => {
+  const b = box(t);
+  image(b, "tiny");
+  const s = await server(b);
+  const destinations = [];
+  const proxy = tcpServer((socket) => {
+    socket.setTimeout(15_000, () => socket.destroy());
+    let stage = 0;
+    let data = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      data = Buffer.concat([data, chunk]);
+      if (stage === 0 && data.length >= 3) {
+        assert.deepEqual([...data.subarray(0, 3)], [5, 1, 0]);
+        data = data.subarray(3);
+        stage++;
+        socket.write(Buffer.from([5, 0]));
+      }
+      if (stage === 1 && data.length >= 10) {
+        assert.deepEqual([...data.subarray(0, 4)], [5, 1, 0, 1]);
+        destinations.push([data.subarray(4, 8).join("."), data.readUInt16BE(8)]);
+        data = data.subarray(10);
+        stage++;
+        socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0]));
+      }
+      if (stage === 2 && data.includes("\r\n\r\n")) {
+        assert.match(data.toString(), /^GET \/ HTTP\/1\.0/);
+        stage++;
+        socket.end("HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok");
+      }
+    });
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => proxy.close());
+  const egressProxy = { address: `127.0.0.1:${proxy.address().port}` };
+  const denyOut = ["0.0.0.0/0"];
+  const network = { allowOut: ["1.1.1.1"], denyOut, egressProxy };
+  await s.want(202, "POST", "/v3/templates", { name: "tiny", cpuCount: 1, memoryMB: 192 });
+  const { sandboxID } = await s.want(201, "POST", "/sandboxes", {
+    templateID: "tiny", timeout: 120, network,
+  });
+  const talk = () => new Promise((resolve) => {
+    execFile(BIN, ["exec", sandboxID, "--", "/probe", "talk"],
+      { env: b.env, timeout: 30_000 }, (error) => resolve(error ? error.code : 0));
+  });
+  const path = `/sandboxes/${sandboxID}/network`;
+  assert.equal(await talk(), 0);
+  await s.want(204, "PUT", path, { denyOut, egressProxy });
+  assert.equal(await talk(), 1);
+  await s.want(204, "PUT", path, network);
+  assert.equal(await talk(), 0);
+  assert.deepEqual(destinations, [["1.1.1.1", 80], ["1.1.1.1", 80]]);
+  await s.want(204, "DELETE", `/sandboxes/${sandboxID}`);
 });
 
 test(

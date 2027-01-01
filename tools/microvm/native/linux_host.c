@@ -395,7 +395,8 @@ int mv_linux_jail(const uint8_t *kept, size_t n, uint32_t uid, uint32_t gid) {
 }
 
 int mv_cgroup_limit(const uint8_t *name, size_t n, uint64_t memory_max) {
-  char group[PATH_MAX], file[PATH_MAX], text[64];
+  // Reject names that cannot fit the longest control file before mkdir.
+  char group[PATH_MAX - (sizeof "/sys/fs/cgroup//cgroup.procs" - 1)], file[PATH_MAX], text[64];
   if (copy_text(group, sizeof group, name, n)) return -EINVAL;
   snprintf(file, sizeof file, "/sys/fs/cgroup/%s", group);
   if (mkdir(file, 0755) && errno != EEXIST) return -errno;

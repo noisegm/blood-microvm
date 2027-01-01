@@ -403,14 +403,23 @@ pub fn pull(text: str, name: str, size: u64, me: str, auth: str) needs { Stay, s
     let disk = std.path.join(whole, "disk")
     blank_disk(disk, size)?
     let machine = "run-${random_letters(16u64)}"
-    begin(machine, Kind { disk: disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 1024, quiet: true }, me)?
+    // Large layers can lose bytes over the Mac serial console. Give the
+    // unpacker a read-only view of just the current archive, never the
+    // registry workspace. The mount lives on devtmpfs outside the image.
+    let k = Kind { disk: disk.clone(), own_disk: true, kernel: guest_kernel()?, memory: 1024, quiet: true }
+    let input = if host_is_linux() { "" } else { std.path.join(work, "input") }
+    if !input.is_empty() {
+        std.sys.Fs.create_dir_mode(input, 448)?
+        k.shares.push(Share { folder: input.clone(), at: "/dev/.microvm-input" })
+    }
+    begin(machine, k, me)?
     defer { let _ = try std.sys.Fs.remove(std.path.join(work, "layer")); quietly_stop(machine) }
     let n: u64 = 0
     for l in m.layers {
         n += 1
         std.sys.Stdio.eprintln("$text: layer $n of ${m.layers.len()}, ${l.size / 1_048_576} MiB")
         let packed = std.path.join(work, "packed-${n - 1u64}")
-        unpack_into(machine, packed, std.path.join(work, "layer"), "/", me)?
+        unpack_into(machine, packed, std.path.join(work, "layer"), "/", me, input)?
     }
     keep_disk(machine, disk, me)?
     std.sys.Fs.write_atomic(std.path.join(whole, "about.json"), std.bytes.of_str(std.json.encode(image)))?
@@ -448,7 +457,7 @@ priv fn blank_disk(path: str, gib: u64) needs { Stay } fails { Refused, std.sys.
 }
 
 /// Unpacks an archive, packed with gzip or zstd or not at all, in a machine.
-priv fn unpack_into(machine: str, packed: str, plain: str, to: str, me: str) needs { Stay } fails { Refused, std.sys.IoError } {
+priv fn unpack_into(machine: str, packed: str, plain: str, to: str, me: str, input: str) needs { Stay } fails { Refused, std.sys.IoError } {
     let head = piece_of(packed, 0, 4)?.view_of()
     let from = packed.clone()
     // zstd is unpacked in the machine, for which a Mac has no tool.
@@ -461,6 +470,17 @@ priv fn unpack_into(machine: str, packed: str, plain: str, to: str, me: str) nee
         if !(ran.status is .Code { code } && code == 0u8) { fail Refused { why: "cannot unpack: ${std.text.trim(ran.stderr)}" } }
         std.sys.Fs.remove(packed)?
         from = plain.clone()
+    }
+    if !input.is_empty() {
+        let archive = std.path.join(input, "archive")
+        std.sys.Fs.rename(from, archive)?
+        words[0] = "\x01unpack-file"
+        let reader = command_in(machine, Order { words, user: "root", folder: "/" }, me)?
+        defer { leave(reader.line) }
+        while !reader.over { ahead_of(mut reader, 0)? }
+        std.sys.Fs.remove(archive)?
+        if reader.code != 0u8 { fail Refused { why: "an archive could not be unpacked" } }
+        return
     }
     let c = command_in(machine, Order { words, user: "root", folder: "/" }, me)?
     defer { leave(c.line) }

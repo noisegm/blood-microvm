@@ -11,13 +11,14 @@ import {
   readdirSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { gzipSync } from "node:zlib";
+import { createGunzip, gzipSync } from "node:zlib";
 
 const here = dirname(fileURLToPath(import.meta.url)),
   BIN = process.env.MICROVM_BIN ?? join(here, "microvm");
@@ -84,7 +85,9 @@ async function registry(t, change = {}) {
       }),
     ),
   );
-  const manifest = Buffer.from(JSON.stringify({ config, layers: [add(gzipSync(one)), add(two)] }));
+  const layers = [add(gzipSync(one)), add(two)];
+  if (change.extraLayer) layers.push(add(change.extraLayer));
+  const manifest = Buffer.from(JSON.stringify({ config, layers }));
   const index = Buffer.from(
     JSON.stringify({
       manifests: [
@@ -120,7 +123,7 @@ async function registry(t, change = {}) {
   mkdirSync(join(top, "w"));
   const vm = (...args) =>
     new Promise((done) => {
-      const c = spawn(BIN, args, { env });
+      const c = spawn(BIN, args, { env, timeout: change.timeout });
       let out = "",
         err = "";
       c.stdout.on("data", (d) => (out += d));
@@ -180,6 +183,52 @@ test("an image is pulled once, layer over layer, and runs as it says", { skip },
   assert.match(none.err, /cannot find the user nobody/);
   assert.deepEqual(r.left(), []);
   assert.equal(JSON.parse(await r.ok("images", "--json"))[0].of, r.name);
+});
+
+test("pull preserves data across a large gzip layer", { skip }, async (t) => {
+  // Sparse inputs keep the fixture small. Ustar expands the holes, so the
+  // guest receives 128 MiB of padding through the real archive input channel.
+  const dir = mkdtempSync(join(base, "large-"));
+  const markers = ["first", "middle", "last"];
+  for (const name of markers) writeFileSync(join(dir, name), name.repeat(13001));
+  for (const name of ["gap-a", "gap-b"]) {
+    writeFileSync(join(dir, name), "");
+    truncateSync(join(dir, name), 64 * 1024 * 1024);
+  }
+  // gzip the tar stream separately. BSD tar -cz pads its output, which
+  // macOS gzip reports as trailing garbage when the importer reads it.
+  const extraLayer = execFileSync(
+    "/bin/bash",
+    [
+      "-o", "pipefail", "-c",
+      'tar --format ustar --uid 0 --gid 0 -cf - -C "$1" first gap-a middle gap-b last | gzip -n -c',
+      "fixture", dir,
+    ],
+    { env: { ...process.env, COPYFILE_DISABLE: "1" } },
+  );
+  const unpacked = createGunzip();
+  unpacked.end(extraLayer);
+  let size = 0;
+  for await (const chunk of unpacked) size += chunk.length;
+  assert.ok(size > 128 * 1024 * 1024);
+  const r = await registry(t, { extraLayer, timeout: 180_000 });
+  t.after(async () => {
+    // A timed-out pull can leave its unpacking machine running.
+    const machines = join(r.top, "h", "machines");
+    if (existsSync(machines)) {
+      for (const name of readdirSync(machines)) await r.vm("stop", name);
+    }
+  });
+  await r.ok("pull", r.name);
+  const before = r.asked();
+  for (const name of markers) {
+    const text = await r.ok(
+      "run", "--dir", join(r.top, "w"), "--image", r.name, "--", "/probe", "read", `/${name}`,
+    );
+    assert.equal(sha(text), sha(name.repeat(13001)), name);
+  }
+  assert.equal(r.asked(), before);
+  assert.deepEqual(r.left(), []);
 });
 
 test("what is not what its hash says, or not for this machine, is refused", { skip }, async (t) => {

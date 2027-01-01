@@ -401,7 +401,7 @@ priv fn copy_step(b: Build, work: str, l: Line, without: Without, vars: Vec<str>
                 let c = std.path.join(work, "archive")
                 if !Machine.clone(std.bytes.of_str(real), std.bytes.of_str(c)) { let _ = std.sys.Fs.copy_file_with(real, c, std.sys.CopyOptions {})? }
                 if exec(m, Order { words: ["\x01folder", to.clone()], user: "root", folder: "/" }, false, 60u32, b.me)? != 0u8 { fail Refused { why: "cannot make $to" } }
-                unpack_into(m, c, std.path.join(work, "layer"), to, b.me)?
+                unpack_into(m, c, std.path.join(work, "layer"), to, b.me, "")?
                 0u8
             } else {
                 let c = command_in(m, Order { words: ["\x01take", to.clone(), leaf.clone(), if owner.is_empty() { "root" } else { owner.clone() }, "contents"], user: "root", folder: "/" }, b.me)?

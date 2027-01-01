@@ -234,8 +234,10 @@ static const byte *option(const byte *m, int which) {
   return 0;
 }
 
+static unsigned long now_ms(void);
+
 // Asks the Mac's network for an address (DHCP), as `what` 1 or 3 of its messages.
-static int ask_address(int s, byte *mac, int what, const byte *mine, const byte *server, byte *answer) {
+static int ask_address(int s, byte *mac, int what, const byte *mine, const byte *server, byte *answer, unsigned long deadline) {
   static byte m[576];
   memset(m, 0, sizeof m);
   m[0] = 1; m[1] = 1; m[2] = 6;
@@ -251,12 +253,14 @@ static int ask_address(int s, byte *mac, int what, const byte *mine, const byte 
   }
   memcpy(m + n, "\x37\x03\x01\x03\x06\xff", 6);
   byte to[16] = {2, 0, 0, 67, 255, 255, 255, 255};
-  // A new virtual adapter may take several seconds to receive its first offer.
-  // Allow 8.4 seconds per exchange, within the keeper's 30-second boot timeout.
-  for (int tries = 0; tries < 12; tries++) {
+  for (int delay = 700; now_ms() < deadline; delay = delay < 2800 ? delay * 2 : delay) {
+    unsigned long retry = now_ms() + delay;
+    if (retry > deadline) retry = deadline;
     sendto(s, m, 300, 0, to, 16);
     struct { int fd; short events, revents; } w = {s, IN, 0};
-    while (poll(&w, 1, 700) > 0) {
+    for (;;) {
+      unsigned long now = now_ms();
+      if (now >= retry || poll(&w, 1, (int)(retry - now)) <= 0) break;
       long got = read(s, answer, 576);
       const byte *is = got > 243 && answer[0] == 2 && !strncmp((char *)answer + 4, "bldm", 4) ? option(answer, 53) : 0;
       // An offer may come twice; only an answer to this question counts.
@@ -290,8 +294,11 @@ static int join_network(void) {
   setsockopt(s, 1, 25, "eth0", 5);
   byte me[16] = {2, 0, 0, 68};
   bind(s, me, 16);
-  if (!ask_address(s, mac, 1, 0, 0, offer) || !option(offer, 54)) { close(s); return -1; }
-  if (!ask_address(s, mac, 3, offer + 16, option(offer, 54), leave)) { close(s); return -1; }
+  // On a busy Mac, vmnet can queue several discoveries before DHCP starts.
+  // Share one budget across both phases of the keeper's 30-second startup.
+  unsigned long deadline = now_ms() + 20000;
+  if (!ask_address(s, mac, 1, 0, 0, offer, deadline) || !option(offer, 54)) { close(s); return -1; }
+  if (!ask_address(s, mac, 3, offer + 16, option(offer, 54), leave, deadline)) { close(s); return -1; }
   address(s, "eth0", 0x8916, leave + 16);
   if (option(leave, 1)) address(s, "eth0", 0x891c, option(leave, 1));
   if (option(leave, 3)) default_route(s, option(leave, 3));
@@ -2191,6 +2198,12 @@ static int ourselves(char **w) {
   if (!strcmp(w[0], "\1can-run") && w[1]) return can_run(w[1]);
   if (!strcmp(w[0], "\1give") && w[1]) { size_t n = strlen(w[1]); if (n > 4000) return 1; memcpy(path, w[1], n + 1); while (n > 1 && path[n - 1] == '/') path[--n] = 0; return give(path, n, n); }
   if (!strcmp(w[0], "\1take") && w[1] && w[1][0] && w[2] && w[3]) return take(w[1], w[2], w[3], w[4] != 0);
+  if (!strcmp(w[0], "\1unpack-file") && w[1]) {
+    int fd = open("/dev/.microvm-input/archive", RDONLY | CLOEXEC);
+    if (fd < 0 || dup2(fd, 0) < 0) return 1;
+    close(fd);
+    return unpack_archive(w[1], w[2] != 0);
+  }
   if (!strcmp(w[0], "\1unpack") && w[1]) return unpack_archive(w[1], w[2] != 0);
   if (!strcmp(w[0], "\1folder") && w[1]) { folders_to(w[1]); return !is_folder(w[1]); }
   if (!strcmp(w[0], "\1sync")) { sync(); return 0; }
