@@ -22,7 +22,7 @@ On a Mac, run `microvm kernel` once to fetch the Linux kernel for the guests. On
 
 ## Build
 
-Blood 0.0.30 and an Apple Silicon Mac or an x86-64 Linux host. On macOS, install Xcode command line tools and the Rust target `aarch64-unknown-linux-musl` for its linker and musl library. On Linux, install a C compiler, static libc, GNU coreutils and QEMU. Get the pinned compiler from [Blood releases](https://github.com/anomalyco/blood/releases). Put it on your PATH as `blood` or set `BLOOD_30` to its absolute path. Run commands from the repository root. The first build may fetch locked dependencies.
+Blood 0.0.30 and an Apple Silicon Mac or an x86-64 Linux host. On macOS, install the command line tools of Xcode 26 or later, for the macOS 26 SDK, and the Rust target `aarch64-unknown-linux-musl` for its linker and musl library. On Linux, install a C compiler, static libc, GNU coreutils and QEMU. Get the pinned compiler from [Blood releases](https://github.com/anomalyco/blood/releases). Put it on your PATH as `blood` or set `BLOOD_30` to its absolute path. Run commands from the repository root. The first build may fetch locked dependencies.
 
 ```sh
 bash build.sh
