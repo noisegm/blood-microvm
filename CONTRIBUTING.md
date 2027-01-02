@@ -26,6 +26,15 @@ python3 qmp.test.py
 
 See [the guest guide](tools/microvm/README.md). Name the backend and acceleration mode. Keep privileged tests on disposable hosts. A stand-in test alone cannot establish isolation or migration.
 
+## Take something, give something back
+
+Use this code, learn from it and build on it. In return:
+
+- **The license requires** that whoever gets a changed version from you, or uses one that you run as a service, can have its complete source under the same license. That also holds for code you copy from here into another project, or translate to another language.
+- **We ask** that you send fixes and improvements back here as a pull request, also when nobody could require it of you. The license cannot demand that. It is how this project gets better for everyone, you included.
+
+By sending a pull request you agree that your change is published under the license of this project, AGPL-3.0-or-later, and confirm that you may give it. You keep your copyright.
+
 ## Send a pull request
 
 Fork the repository, make a branch and keep one behavior per PR. Add the smallest regression test you can. Show the failure before the fix and what passes after it. Documentation fixes and test-only PRs are welcome too.
