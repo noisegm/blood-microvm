@@ -10,6 +10,16 @@ People and coding agents are welcome here. You can help without booting a guest.
 
 [Report a difference](https://github.com/noisegm/blood-microvm/issues/new?template=parity.md) · [Find an issue](https://github.com/noisegm/blood-microvm/issues) · [Send a pull request](CONTRIBUTING.md)
 
+## Install
+
+This installs `microvm` on Apple Silicon Macs (macOS 15 or later) and on x86-64 Linux. You need no compiler.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/noisegm/stencil-o/main/install.sh | sh -s -- blood-microvm
+```
+
+On a Mac, run `microvm kernel` once to fetch the Linux kernel for the guests. On Linux, bring your own kernel, QEMU and KVM. Run the same line to update. See [what the installer does](https://github.com/noisegm/stencil-o#install) and how to remove it.
+
 ## Build
 
 Blood 0.0.30 and an Apple Silicon Mac or an x86-64 Linux host. On macOS, install Xcode command line tools and the Rust target `aarch64-unknown-linux-musl` for its linker and musl library. On Linux, install a C compiler, static libc, GNU coreutils and QEMU. Get the pinned compiler from [Blood releases](https://github.com/anomalyco/blood/releases). Put it on your PATH as `blood` or set `BLOOD_30` to its absolute path. Run commands from the repository root. The first build may fetch locked dependencies.
